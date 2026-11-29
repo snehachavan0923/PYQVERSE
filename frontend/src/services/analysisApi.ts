@@ -77,13 +77,19 @@ export interface PaperAnalysisStatus {
 }
 
 export interface TopicInsightItem {
+  topic_id?: string | null
   topic_key?: string
   topic_title: string
+  unit_id?: string | null
   unit_number: number | null
+  unit_title?: string | null
   frequency: number
+  question_count?: number
+  distinct_papers_count?: number
   papers_appeared?: number
   questions_with_marks?: number
   total_marks: number
+  avg_marks?: number
   last_appeared_year: number | null
   years_appeared: number[]
   cie_frequency: number
@@ -103,7 +109,7 @@ export interface TopicInsightItem {
   question_type_distribution?: Record<string, number>
   difficulty_distribution?: Record<string, number>
   related_concepts?: string[]
-  sample_questions: Array<{
+  sample_questions?: Array<{
     question_id?: string
     question_number: string
     text: string
@@ -116,6 +122,7 @@ export interface TopicInsightItem {
   }>
   learning_status?: string
   learning_explanation?: string | null
+  bookmarked?: boolean
 }
 
 export interface StudentSubjectAnalysisResult {
@@ -157,10 +164,14 @@ export interface StudentSubjectAnalysisResult {
   }>
   recommendations: {
     study_first: Array<{
+      topic_id?: string | null
       topic_title: string
       unit_number: number | null
+      unit_title?: string | null
       priority_score: number
       priority_label?: string
+      distinct_papers_count?: number
+      total_marks?: number
     }>
     frequent_repeats: Array<{
       text: string
@@ -169,17 +180,22 @@ export interface StudentSubjectAnalysisResult {
       repeat_category?: string
     }>
     revision_order: Array<{
+      topic_id?: string | null
       topic_title: string
       unit_number: number | null
+      unit_title?: string | null
       rank: number
+      priority_score?: number
+      priority_label?: string
     }>
     coverage_gaps: Array<{
+      topic_id?: string | null
       unit_number: number
       unit_title: string
       topic_title: string
     }>
     insufficient_data?: boolean
-    syllabus_status?: 'AVAILABLE' | 'PENDING'
+    syllabus_status?: 'AVAILABLE' | 'PENDING' | 'EXCLUDED'
     ai_provider?: {
       provider: string
       configured: boolean
@@ -198,6 +214,7 @@ export interface StudentSubjectAnalysisResult {
     notes: string[]
   }
   bookmarked_question_ids?: string[]
+  bookmarked_topic_ids?: string[]
   topic_progress?: Array<{
     topic_key: string
     topic_title: string
@@ -484,4 +501,51 @@ export function listBookmarkedQuestions(
     `/student/bookmarks/questions${query(params)}`,
     session,
   )
+}
+
+export interface BookmarkedTopicItem {
+  bookmark_id: string
+  topic_id: string
+  topic_title: string
+  unit_id: string
+  unit_number: number
+  unit_title: string
+  subject_id: string
+  subject_code: string
+  subject_name: string
+  bookmarked_at: string | null
+}
+
+export function bookmarkTopic(session: AuthSession | null, topicId: string) {
+  return postWithAuth<{ message: string; topic_id: string; bookmarked: boolean }>(
+    `/student/bookmarks/topics/${topicId}`,
+    session,
+  )
+}
+
+export function removeTopicBookmark(session: AuthSession | null, topicId: string) {
+  return deleteWithAuth<{ message: string; topic_id: string; bookmarked: boolean }>(
+    `/student/bookmarks/topics/${topicId}`,
+    session,
+  )
+}
+
+export function listBookmarkedTopics(session: AuthSession | null) {
+  return getWithAuth<{ items: BookmarkedTopicItem[]; total: number }>(
+    `/student/bookmarks/topics`,
+    session,
+  )
+}
+
+export function getSubjectOfficialTopics(session: AuthSession | null, subjectId: string) {
+  return getWithAuth<{
+    items: Array<{
+      topic_id: string
+      topic_title: string
+      unit_id: string
+      unit_number: number
+      unit_title: string
+    }>
+    total: number
+  }>(`/admin/analysis/subjects/${subjectId}/topics`, session)
 }

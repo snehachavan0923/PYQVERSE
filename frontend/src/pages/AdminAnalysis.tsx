@@ -8,6 +8,7 @@ import {
   retryAnalysisJob,
   listFlaggedQuestions,
   correctQuestion,
+  getSubjectOfficialTopics,
   type AnalysisJobItem,
   type AnalysisOverview,
   type FlaggedQuestionItem,
@@ -34,6 +35,11 @@ export default function AdminAnalysis() {
   const [editSubtopic, setEditSubtopic] = useState('')
   const [editUnitNumber, setEditUnitNumber] = useState<number>(1)
   const [editMarks, setEditMarks] = useState<number>(10)
+  const [selectedTopicId, setSelectedTopicId] = useState<string>('')
+  const [officialTopics, setOfficialTopics] = useState<
+    Array<{ topic_id: string; topic_title: string; unit_id: string; unit_number: number; unit_title: string }>
+  >([])
+  const [loadingTopics, setLoadingTopics] = useState(false)
   const [savingAction, setSavingAction] = useState(false)
 
   const loadData = useCallback(() => {
@@ -99,10 +105,32 @@ export default function AdminAnalysis() {
     setEditSubtopic(q.classification?.subtopic || '')
     setEditUnitNumber(q.classification?.unit_number || 1)
     setEditMarks(q.marks || 10)
+    setSelectedTopicId('')
+
+    if (q.subject_id) {
+      setLoadingTopics(true)
+      getSubjectOfficialTopics(session, q.subject_id)
+        .then((res) => {
+          setOfficialTopics(res.items)
+          const targetTitle = (q.classification?.main_topic || q.classification?.suggested_topic_title || '').toLowerCase()
+          const matched = res.items.find((t) => t.topic_title.toLowerCase() === targetTitle)
+          if (matched) {
+            setSelectedTopicId(matched.topic_id)
+            setEditMainTopic(matched.topic_title)
+            setEditUnitNumber(matched.unit_number)
+          }
+        })
+        .catch(() => setOfficialTopics([]))
+        .finally(() => setLoadingTopics(false))
+    } else {
+      setOfficialTopics([])
+    }
   }
 
   const closeReviewModal = () => {
     setSelectedQuestion(null)
+    setSelectedTopicId('')
+    setOfficialTopics([])
     setSavingAction(false)
   }
 
@@ -111,6 +139,7 @@ export default function AdminAnalysis() {
     setSavingAction(true)
     try {
       await correctQuestion(session, selectedQuestion.id, {
+        topic_id: selectedTopicId || undefined,
         main_topic: editMainTopic.trim() || undefined,
         subtopic: editSubtopic.trim() || undefined,
         unit_number: Number(editUnitNumber) || undefined,
@@ -441,12 +470,22 @@ export default function AdminAnalysis() {
               boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
             }}
           >
-            <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.5rem' }}>
+            <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.35rem' }}>
               Calibrate Question Q{selectedQuestion.question_number}
             </h3>
-            <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' }}>
-              Adjust unit and topic classification or confirm model suggestions.
-            </p>
+
+            {/* Source Paper, Page Reference and Suggested Topic */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 0.85rem', marginBottom: '0.85rem', fontSize: '0.82rem', color: '#94a3b8', backgroundColor: 'rgba(255,255,255,0.03)', padding: '0.5rem 0.75rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
+              <span>Paper: <strong style={{ color: '#cbd5e1' }}>{selectedQuestion.paper_title}</strong></span>
+              <span>•</span>
+              <span>Page: <strong style={{ color: '#cbd5e1' }}>Page {selectedQuestion.original_page_number ?? 1}</strong></span>
+              {selectedQuestion.classification?.main_topic && (
+                <>
+                  <span>•</span>
+                  <span>AI Suggestion: <strong style={{ color: '#a78bfa' }}>{selectedQuestion.classification.main_topic}</strong></span>
+                </>
+              )}
+            </div>
 
             <div style={{ backgroundColor: 'rgba(30, 41, 59, 0.5)', padding: '0.75rem', borderRadius: '6px', marginBottom: '1rem', maxHeight: '120px', overflowY: 'auto' }}>
               <div style={{ color: '#cbd5e1', fontSize: '0.9rem', fontStyle: 'italic' }}>
@@ -496,6 +535,42 @@ export default function AdminAnalysis() {
                   }}
                 />
               </div>
+            </div>
+
+            {/* Official Syllabus Topic Selector */}
+            <div style={{ marginBottom: '1rem' }}>
+              <label style={{ display: 'block', color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.3rem' }}>
+                Map to Official Syllabus Topic {loadingTopics && <span style={{ color: '#6366f1' }}>(Loading...)</span>}
+              </label>
+              <select
+                value={selectedTopicId}
+                onChange={(e) => {
+                  const tid = e.target.value
+                  setSelectedTopicId(tid)
+                  const chosen = officialTopics.find((t) => t.topic_id === tid)
+                  if (chosen) {
+                    setEditMainTopic(chosen.topic_title)
+                    setEditUnitNumber(chosen.unit_number)
+                  }
+                }}
+                style={{
+                  width: '100%',
+                  backgroundColor: '#1e293b',
+                  border: '1px solid rgba(99, 102, 241, 0.4)',
+                  borderRadius: '6px',
+                  padding: '0.55rem',
+                  color: '#f8fafc',
+                  fontSize: '0.88rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="">-- Choose Official Syllabus Topic (or edit below) --</option>
+                {officialTopics.map((t) => (
+                  <option key={t.topic_id} value={t.topic_id}>
+                    Unit {t.unit_number}: {t.topic_title}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div style={{ marginBottom: '1rem' }}>

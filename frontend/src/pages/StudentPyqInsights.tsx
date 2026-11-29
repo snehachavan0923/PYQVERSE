@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useMemo } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useStudentSubjects } from '../hooks/useStudentSubjects'
 import { errorDetail } from '../services/authApi'
 import {
   getStudentAnalysis,
-  listBookmarkedQuestions,
-  bookmarkQuestion,
-  removeQuestionBookmark,
+  bookmarkTopic,
+  removeTopicBookmark,
+  listBookmarkedTopics,
   updateTopicProgress,
-  type StudentQuestionItem,
   type StudentSubjectAnalysisResult,
   type TopicInsightItem,
+  type BookmarkedTopicItem,
 } from '../services/analysisApi'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
@@ -35,16 +35,128 @@ function topicKey(topic: TopicInsightItem) {
   )
 }
 
+function getPriorityBadge(category: TopicInsightItem['priority_category'], label?: string) {
+  const displayLabel = label || category.replace(/_/g, ' ')
+  switch (category) {
+    case 'VERY_HIGH':
+      return (
+        <span
+          style={{
+            backgroundColor: 'rgba(16, 185, 129, 0.15)',
+            color: '#10b981',
+            border: '1px solid rgba(16, 185, 129, 0.35)',
+            fontSize: '0.72rem',
+            fontWeight: 700,
+            padding: '0.2rem 0.55rem',
+            borderRadius: '9999px',
+            letterSpacing: '0.04em',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#10b981' }} />
+          {displayLabel}
+        </span>
+      )
+    case 'HIGH':
+      return (
+        <span
+          style={{
+            backgroundColor: 'rgba(168, 85, 247, 0.15)',
+            color: '#c084fc',
+            border: '1px solid rgba(168, 85, 247, 0.35)',
+            fontSize: '0.72rem',
+            fontWeight: 700,
+            padding: '0.2rem 0.55rem',
+            borderRadius: '9999px',
+            letterSpacing: '0.04em',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#a855f7' }} />
+          {displayLabel}
+        </span>
+      )
+    case 'MEDIUM':
+      return (
+        <span
+          style={{
+            backgroundColor: 'rgba(56, 189, 248, 0.15)',
+            color: '#38bdf8',
+            border: '1px solid rgba(56, 189, 248, 0.35)',
+            fontSize: '0.72rem',
+            fontWeight: 600,
+            padding: '0.2rem 0.55rem',
+            borderRadius: '9999px',
+            letterSpacing: '0.04em',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#38bdf8' }} />
+          {displayLabel}
+        </span>
+      )
+    case 'LOW':
+      return (
+        <span
+          style={{
+            backgroundColor: 'rgba(148, 163, 184, 0.12)',
+            color: '#94a3b8',
+            border: '1px solid rgba(148, 163, 184, 0.25)',
+            fontSize: '0.72rem',
+            fontWeight: 600,
+            padding: '0.2rem 0.55rem',
+            borderRadius: '9999px',
+            letterSpacing: '0.04em',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          {displayLabel}
+        </span>
+      )
+    default:
+      return (
+        <span
+          style={{
+            backgroundColor: 'rgba(245, 158, 11, 0.15)',
+            color: '#fbbf24',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            fontSize: '0.72rem',
+            fontWeight: 600,
+            padding: '0.2rem 0.55rem',
+            borderRadius: '9999px',
+            letterSpacing: '0.04em',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          {displayLabel}
+        </span>
+      )
+  }
+}
+
 export default function StudentPyqInsights() {
   const { session } = useAuth()
   const subjects = useStudentSubjects()
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('')
   const [analysis, setAnalysis] = useState<StudentSubjectAnalysisResult | null>(null)
-  const [bookmarks, setBookmarks] = useState<StudentQuestionItem[]>([])
+  const [bookmarkedTopics, setBookmarkedTopics] = useState<BookmarkedTopicItem[]>([])
+  const [bookmarkedTopicIds, setBookmarkedTopicIds] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [expandedTopic, setExpandedTopic] = useState<string | null>(null)
   const [savingTopic, setSavingTopic] = useState<string | null>(null)
+  const [selectedUnit, setSelectedUnit] = useState<string>('ALL')
+  const [selectedPriority, setSelectedPriority] = useState<string>('ALL')
+  const [searchQuery, setSearchQuery] = useState<string>('')
 
   useEffect(() => {
     if (!selectedSubjectId && subjects && subjects.length > 0) {
@@ -52,15 +164,17 @@ export default function StudentPyqInsights() {
     }
   }, [subjects, selectedSubjectId])
 
-  const loadBookmarks = useCallback(
-    (subjectId: string) => {
-      if (typeof listBookmarkedQuestions !== 'function') return
-      listBookmarkedQuestions(session, { subject_id: subjectId })
-        .then((data) => setBookmarks(data.items))
-        .catch(() => setBookmarks([]))
-    },
-    [session],
-  )
+  const loadTopicBookmarks = useCallback(() => {
+    if (typeof listBookmarkedTopics !== 'function') return
+    listBookmarkedTopics(session)
+      .then((data) => {
+        setBookmarkedTopics(data.items)
+        setBookmarkedTopicIds(new Set(data.items.map((b) => b.topic_id)))
+      })
+      .catch(() => {
+        setBookmarkedTopics([])
+      })
+  }, [session])
 
   const loadAnalysis = useCallback(() => {
     if (!selectedSubjectId) return
@@ -69,11 +183,14 @@ export default function StudentPyqInsights() {
     getStudentAnalysis(session, selectedSubjectId)
       .then((data) => {
         setAnalysis(data)
-        loadBookmarks(selectedSubjectId)
+        if (data.bookmarked_topic_ids) {
+          setBookmarkedTopicIds(new Set(data.bookmarked_topic_ids))
+        }
+        loadTopicBookmarks()
       })
-      .catch((err) => setError(errorDetail(err, 'Unable to load AI PYQ insights for this subject')))
+      .catch((err) => setError(errorDetail(err, 'Unable to load PYQ topic insights for this subject')))
       .finally(() => setLoading(false))
-  }, [session, selectedSubjectId, loadBookmarks])
+  }, [session, selectedSubjectId, loadTopicBookmarks])
 
   useEffect(() => {
     loadAnalysis()
@@ -99,7 +216,7 @@ export default function StudentPyqInsights() {
             }
           : current,
       )
-      notifications.success('Topic progress updated')
+      notifications.success('Topic learning status updated')
     } catch (err) {
       notifications.error(errorDetail(err, 'Failed to update topic progress'))
     } finally {
@@ -107,213 +224,308 @@ export default function StudentPyqInsights() {
     }
   }
 
-  const toggleBookmark = async (questionId?: string) => {
-    if (!questionId || typeof bookmarkQuestion !== 'function') return
-    const existing = bookmarks.some((item) => item.id === questionId)
+  const toggleTopicBookmark = async (topic: TopicInsightItem) => {
+    if (!topic.topic_id) {
+      notifications.error('This provisional topic is not yet linked to an official syllabus topic.')
+      return
+    }
+    const topicId = topic.topic_id
+    const isBookmarked = bookmarkedTopicIds.has(topicId)
     try {
-      if (existing && typeof removeQuestionBookmark === 'function') {
-        await removeQuestionBookmark(session, questionId)
-        setBookmarks((current) => current.filter((item) => item.id !== questionId))
-        notifications.success('Bookmark removed')
+      if (isBookmarked) {
+        await removeTopicBookmark(session, topicId)
+        setBookmarkedTopicIds((prev) => {
+          const next = new Set(prev)
+          next.delete(topicId)
+          return next
+        })
+        setBookmarkedTopics((prev) => prev.filter((b) => b.topic_id !== topicId))
+        notifications.success(`Removed "${topic.topic_title}" from bookmarks`)
       } else {
-        await bookmarkQuestion(session, questionId)
-        loadBookmarks(selectedSubjectId)
-        notifications.success('Question bookmarked')
+        await bookmarkTopic(session, topicId)
+        setBookmarkedTopicIds((prev) => new Set([...prev, topicId]))
+        loadTopicBookmarks()
+        notifications.success(`Bookmarked "${topic.topic_title}" for revision`)
       }
     } catch (err) {
-      notifications.error(errorDetail(err, 'Failed to update bookmark'))
+      notifications.error(errorDetail(err, 'Failed to update topic bookmark'))
     }
   }
 
-  const getPriorityBadge = (category: TopicInsightItem['priority_category']) => {
-    switch (category) {
-      case 'VERY_HIGH':
-        return <span style={{ backgroundColor: '#dc2626', color: '#fff', fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.5rem', borderRadius: '4px' }}>MUST STUDY</span>
-      case 'HIGH':
-        return <span style={{ backgroundColor: '#f97316', color: '#fff', fontSize: '0.75rem', fontWeight: 600, padding: '0.2rem 0.5rem', borderRadius: '4px' }}>HIGH PRIORITY</span>
-      case 'MEDIUM':
-        return <span style={{ backgroundColor: '#6366f1', color: '#fff', fontSize: '0.75rem', fontWeight: 500, padding: '0.2rem 0.5rem', borderRadius: '4px' }}>MEDIUM</span>
-      case 'INSUFFICIENT_DATA':
-        return <span style={{ backgroundColor: '#64748b', color: '#fff', fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '4px' }}>PRELIMINARY</span>
-      case 'LOW':
-      default:
-        return <span style={{ backgroundColor: '#334155', color: '#94a3b8', fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '4px' }}>LOW FREQ</span>
-    }
-  }
+  const filteredTopics = useMemo(() => {
+    if (!analysis) return []
+    return analysis.topic_insights.filter((topic) => {
+      // Unit filter
+      if (selectedUnit !== 'ALL') {
+        if (selectedUnit === 'UNMAPPED' && topic.unit_number !== null) return false
+        if (selectedUnit !== 'UNMAPPED' && String(topic.unit_number) !== selectedUnit) return false
+      }
+      // Priority filter
+      if (selectedPriority !== 'ALL' && topic.priority_category !== selectedPriority) {
+        return false
+      }
+      // Search query
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim()
+        const matchTitle = topic.topic_title.toLowerCase().includes(q)
+        const matchUnit = (topic.unit_title || '').toLowerCase().includes(q)
+        const matchReason = (topic.why_important || '').toLowerCase().includes(q)
+        if (!matchTitle && !matchUnit && !matchReason) return false
+      }
+      return true
+    })
+  }, [analysis, selectedUnit, selectedPriority, searchQuery])
 
-  const getJobBadge = (status: string) => {
-    const color =
-      status === 'COMPLETED'
-        ? '#10b981'
-        : status === 'FLAGGED_REVIEW'
-          ? '#f59e0b'
-          : status === 'FAILED'
-            ? '#ef4444'
-            : status === 'NOT_QUEUED'
-              ? '#64748b'
-              : '#6366f1'
-    return (
-      <span style={{ backgroundColor: `${color}22`, color, fontSize: '0.75rem', fontWeight: 600, padding: '0.2rem 0.5rem', borderRadius: '4px' }}>
-        {status.replace('_', ' ')}
-      </span>
-    )
-  }
+  const availableUnits = useMemo(() => {
+    if (!analysis) return []
+    const unitsMap = new Map<number, string>()
+    analysis.unit_stats.forEach((u) => {
+      unitsMap.set(u.unit_number, u.title)
+    })
+    return Array.from(unitsMap.entries()).sort((a, b) => a[0] - b[0])
+  }, [analysis])
 
-  const dataAvailability = analysis?.data_availability || (analysis && analysis.total_questions > 0 ? 'AVAILABLE' : 'NO_QUESTIONS')
-  const syllabusStatus = analysis?.syllabus_status || analysis?.recommendations?.syllabus_status || 'PENDING'
-  const coverageAvailable = syllabusStatus !== 'PENDING' && analysis?.coverage_score !== null && analysis?.coverage_score !== undefined
-  const bookmarkedIds = new Set([
-    ...(analysis?.bookmarked_question_ids || []),
-    ...bookmarks.map((item) => item.id),
-  ])
+  const selectedSubject = subjects.find((s) => s.id === selectedSubjectId)
+  const isExcludedSubject =
+    selectedSubject?.code === 'CS238DL' ||
+    selectedSubject?.code === 'MAT149AT' ||
+    analysis?.recommendations?.syllabus_status === 'EXCLUDED'
+
+  const dataAvailability =
+    analysis?.data_availability || (analysis && analysis.total_questions > 0 ? 'AVAILABLE' : 'NO_QUESTIONS')
+  const syllabusStatus =
+    analysis?.syllabus_status || analysis?.recommendations?.syllabus_status || 'AVAILABLE'
+  const coverageAvailable =
+    syllabusStatus === 'AVAILABLE' &&
+    analysis?.coverage_score !== null &&
+    analysis?.coverage_score !== undefined
+
+  // Subject-specific bookmarks
+  const subjectBookmarkedTopics = useMemo(() => {
+    return bookmarkedTopics.filter((b) => b.subject_id === selectedSubjectId)
+  }, [bookmarkedTopics, selectedSubjectId])
 
   return (
     <section className="dashboard-page">
       <PageHeader
-        eyebrow="AI Intelligence Engine"
-        title="PYQ Historical Insights"
-        description="Exam frequency trends, provisional topic intelligence, bookmarks, and personal learning progress based only on analysed past papers."
+        eyebrow="Study What's Actually Asked"
+        title="Important Topics & Syllabus Analysis"
+        description="Official syllabus topics ranked by historical examination frequency, marks weightage, and recency from verified past papers. Designed for focused exam preparation."
       />
 
+      {/* Subject Selector Bar */}
       <div
         style={{
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
+          justifyContent: 'space-between',
           gap: '1rem',
-          backgroundColor: 'rgba(30, 41, 59, 0.5)',
-          padding: '1rem',
-          borderRadius: '8px',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
+          backgroundColor: 'rgba(15, 23, 42, 0.75)',
+          padding: '1rem 1.25rem',
+          borderRadius: '10px',
+          border: '1px solid rgba(255, 255, 255, 0.1)',
+          backdropFilter: 'blur(8px)',
           marginBottom: '1.5rem',
         }}
       >
-        <label htmlFor="subject-select" style={{ fontWeight: 600, color: '#f1f5f9', fontSize: '0.95rem' }}>
-          Select Subject:
-        </label>
-        <select
-          id="subject-select"
-          value={selectedSubjectId}
-          onChange={(e) => setSelectedSubjectId(e.target.value)}
-          style={{
-            backgroundColor: '#0f172a',
-            color: '#f8fafc',
-            border: '1px solid rgba(255, 255, 255, 0.15)',
-            borderRadius: '6px',
-            padding: '0.5rem 1rem',
-            fontSize: '0.95rem',
-            minWidth: '260px',
-          }}
-        >
-          {subjects.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.code} - {s.name}
-            </option>
-          ))}
-        </select>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+          <label htmlFor="subject-select" style={{ fontWeight: 600, color: '#f1f5f9', fontSize: '0.95rem' }}>
+            Select Subject:
+          </label>
+          <select
+            id="subject-select"
+            value={selectedSubjectId}
+            onChange={(e) => setSelectedSubjectId(e.target.value)}
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#f8fafc',
+              border: '1px solid rgba(99, 102, 241, 0.3)',
+              borderRadius: '8px',
+              padding: '0.55rem 1rem',
+              fontSize: '0.95rem',
+              minWidth: '280px',
+              fontWeight: 500,
+              cursor: 'pointer',
+            }}
+          >
+            {subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code} — {s.name}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <button
           type="button"
           onClick={loadAnalysis}
           className="content-btn is-secondary"
-          style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem' }}
+          style={{ padding: '0.45rem 1rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
         >
-          Refresh Insights
+          <span>↻</span> Refresh Analysis
         </button>
       </div>
 
-      {loading && <LoadingState label="Analyzing historical exam trends and topic frequencies..." />}
+      {loading && <LoadingState label="Computing topic priority scores and exam weightage..." />}
 
       {error && !loading && <ErrorState message={error} onRetry={loadAnalysis} />}
 
       {!loading && !error && analysis && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-          {dataAvailability === 'NO_QUESTIONS' && (
-            <div style={{ backgroundColor: 'rgba(100, 116, 139, 0.12)', border: '1px solid rgba(148, 163, 184, 0.35)', borderRadius: '8px', padding: '1rem 1.25rem', color: '#cbd5e1' }}>
-              <strong>No readable PYQ questions are available for this subject yet.</strong>{' '}
-              The paper may be scanned, queued, or failed extraction. Check the paper status below. No statistics are fabricated.
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
+          {/* Excluded Subject Notice */}
+          {isExcludedSubject && (
+            <div
+              style={{
+                backgroundColor: 'rgba(56, 189, 248, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.25)',
+                borderRadius: '10px',
+                padding: '1.25rem',
+                color: '#bae6fd',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '1rem', color: '#38bdf8' }}>
+                <span>ℹ</span> Theory Examination Exemption
+              </div>
+              <p style={{ marginTop: '0.4rem', fontSize: '0.9rem', color: '#e0f2fe', lineHeight: 1.5 }}>
+                {selectedSubject?.code === 'CS238DL'
+                  ? 'CS238DL (Applied Design Thinking Lab) is a hands-on practical studio and lab course. It does not conduct written theory question paper examinations.'
+                  : 'MAT149AT is an audit bridge course in mathematics without standard semester theory PYQ analysis.'}
+              </p>
             </div>
           )}
 
-          {dataAvailability === 'PARTIAL' && (
-            <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '8px', padding: '0.9rem 1.25rem', color: '#fde68a', fontSize: '0.9rem' }}>
-              <strong>Partial analysis:</strong> some papers are queued or failed extraction. Insights currently reflect only successfully analysed papers.
+          {/* Insufficient / No Questions Notice */}
+          {!isExcludedSubject && dataAvailability === 'NO_QUESTIONS' && (
+            <div
+              style={{
+                backgroundColor: 'rgba(100, 116, 139, 0.12)',
+                border: '1px solid rgba(148, 163, 184, 0.3)',
+                borderRadius: '10px',
+                padding: '1.25rem',
+                color: '#cbd5e1',
+              }}
+            >
+              <strong style={{ color: '#f1f5f9' }}>No examination papers indexed yet for this subject.</strong>
+              <p style={{ marginTop: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>
+                Question papers uploaded by faculty/admin will appear here automatically once processed.
+              </p>
             </div>
           )}
 
-          {syllabusStatus === 'PENDING' && (
-            <div style={{ backgroundColor: 'rgba(99, 102, 241, 0.12)', border: '1px solid rgba(99, 102, 241, 0.3)', borderRadius: '8px', padding: '0.9rem 1.25rem', color: '#c7d2fe', fontSize: '0.9rem' }}>
-              <strong>Syllabus not available:</strong> topics are provisional, discovered from PYQ text. Unit coverage is pending until an official syllabus is uploaded.
+          {/* Preliminary Notice */}
+          {!isExcludedSubject && analysis.recommendations?.insufficient_data && (
+            <div
+              style={{
+                backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                borderRadius: '8px',
+                padding: '0.85rem 1.25rem',
+                color: '#fde68a',
+                fontSize: '0.88rem',
+              }}
+            >
+              <strong>Preliminary Priority Signal:</strong> Only {analysis.total_papers} paper(s) indexed for this subject. As more exam cycles are uploaded, priority confidence increases.
             </div>
           )}
 
-          {analysis.recommendations?.insufficient_data && (
-            <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '8px', padding: '0.9rem 1.25rem', color: '#fde68a', fontSize: '0.9rem' }}>
-              <strong>Limited past papers available:</strong> {analysis.total_papers} paper(s) indexed for this subject. Priority signals are preliminary.
-            </div>
-          )}
-
+          {/* High-Level Statistical Overview Cards */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
             <div className="admin-content-card" style={{ padding: '1.25rem' }}>
-              <div style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.35rem' }}>Analyzed Question Papers</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 700, color: '#f8fafc' }}>{analysis.total_papers}</div>
-              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>CIE & SEE Exams</div>
+              <div style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '0.35rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Analysed Papers
+              </div>
+              <div style={{ fontSize: '1.85rem', fontWeight: 800, color: '#f8fafc' }}>{analysis.total_papers}</div>
+              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>CIE & SEE Exam Cycles</div>
             </div>
 
             <div className="admin-content-card" style={{ padding: '1.25rem' }}>
-              <div style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.35rem' }}>Extracted Questions</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 700, color: '#f8fafc' }}>{analysis.total_questions}</div>
-              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>Indexed & Classified</div>
+              <div style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '0.35rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Questions Analyzed
+              </div>
+              <div style={{ fontSize: '1.85rem', fontWeight: 800, color: '#f8fafc' }}>{analysis.total_questions}</div>
+              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>Mapped to Official Syllabus</div>
             </div>
 
             <div className="admin-content-card" style={{ padding: '1.25rem' }}>
-              <div style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.35rem' }}>Topics Discovered</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 700, color: '#a855f7' }}>{analysis.topics_discovered ?? analysis.topic_insights.length}</div>
-              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>{syllabusStatus === 'PENDING' ? 'Provisional' : 'Syllabus mapped'}</div>
+              <div style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '0.35rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Syllabus Topics Tracked
+              </div>
+              <div style={{ fontSize: '1.85rem', fontWeight: 800, color: '#a855f7' }}>
+                {analysis.topics_discovered ?? analysis.topic_insights.length}
+              </div>
+              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>Official Curriculum Topics</div>
             </div>
 
             <div className="admin-content-card" style={{ padding: '1.25rem' }}>
-              <div style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.35rem' }}>Repeated Questions</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 700, color: '#34d399' }}>{analysis.repeated_question_count ?? analysis.repeated_clusters.length}</div>
-              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>Exact or reworded</div>
+              <div style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '0.35rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Repeated Question Evidence
+              </div>
+              <div style={{ fontSize: '1.85rem', fontWeight: 800, color: '#34d399' }}>
+                {analysis.repeated_question_count ?? analysis.repeated_clusters?.length ?? 0}
+              </div>
+              <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>Exact or Reworded Matches</div>
             </div>
 
             <div className="admin-content-card" style={{ padding: '1.25rem' }}>
-              <div style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.35rem' }}>Syllabus Exam Coverage</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 700, color: coverageAvailable ? '#10b981' : '#94a3b8' }}>
+              <div style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '0.35rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Syllabus Exam Coverage
+              </div>
+              <div style={{ fontSize: '1.85rem', fontWeight: 800, color: coverageAvailable ? '#10b981' : '#94a3b8' }}>
                 {coverageAvailable ? `${analysis.coverage_score}%` : 'Pending'}
               </div>
-              {coverageAvailable ? (
-                <div style={{ backgroundColor: 'rgba(255,255,255,0.1)', height: '5px', borderRadius: '3px', marginTop: '0.5rem', overflow: 'hidden' }}>
-                  <div style={{ width: `${analysis.coverage_score}%`, height: '100%', backgroundColor: '#10b981' }} />
+              {coverageAvailable && (
+                <div style={{ backgroundColor: 'rgba(255,255,255,0.08)', height: '6px', borderRadius: '3px', marginTop: '0.5rem', overflow: 'hidden' }}>
+                  <div style={{ width: `${analysis.coverage_score}%`, height: '100%', backgroundColor: '#10b981', borderRadius: '3px' }} />
                 </div>
-              ) : (
-                <div style={{ color: '#64748b', fontSize: '0.8rem', marginTop: '0.2rem' }}>Upload syllabus to compute</div>
               )}
             </div>
           </div>
 
-          {analysis.papers && analysis.papers.length > 0 && (
+          {/* Unit-wise Marks Distribution Progress Bars */}
+          {analysis.unit_stats && analysis.unit_stats.length > 0 && (
             <div className="admin-content-card">
-              <h2 style={{ fontSize: '1.2rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.35rem' }}>
-                Paper Processing Status
+              <h2 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#f8fafc', marginBottom: '0.3rem' }}>
+                Unit-wise Weightage & Marks Distribution
               </h2>
-              <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' }}>
-                Every indexed paper is listed, including papers that have not been queued yet.
+              <p style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '1.25rem' }}>
+                Calculated strictly from marks extracted from examination question papers.
               </p>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                {analysis.papers.map((paper) => (
-                  <div key={paper.paper_id} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap', backgroundColor: 'rgba(30, 41, 59, 0.55)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: '6px', padding: '0.7rem 0.9rem' }}>
-                    <div>
-                      <div style={{ color: '#f1f5f9', fontSize: '0.9rem', fontWeight: 600 }}>{paper.title}</div>
-                      <div style={{ color: '#94a3b8', fontSize: '0.78rem' }}>
-                        {paper.exam_type} {paper.examination_year || ''} {paper.cie_number ? `CIE ${paper.cie_number}` : ''} - {paper.question_count} questions ({paper.classified_count} classified)
-                      </div>
-                      {paper.error_message && <div style={{ color: '#fca5a5', fontSize: '0.78rem', marginTop: '0.2rem' }}>{paper.error_message}</div>}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+                {analysis.unit_stats.map((u) => (
+                  <div
+                    key={u.unit_number}
+                    style={{
+                      backgroundColor: 'rgba(30, 41, 59, 0.5)',
+                      border: '1px solid rgba(255, 255, 255, 0.08)',
+                      borderRadius: '8px',
+                      padding: '1rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                      <span style={{ fontWeight: 600, color: '#f1f5f9', fontSize: '0.9rem' }}>
+                        Unit {u.unit_number}: {u.title}
+                      </span>
+                      <span style={{ color: '#a855f7', fontWeight: 700, fontSize: '0.95rem', whiteSpace: 'nowrap' }}>
+                        {u.marks_percentage}%
+                      </span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      {getJobBadge(paper.job_status)}
-                      <span style={{ color: '#94a3b8', fontSize: '0.78rem' }}>{paper.stage || ''}</span>
+                    <div style={{ backgroundColor: 'rgba(255,255,255,0.08)', height: '8px', borderRadius: '4px', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.min(u.marks_percentage, 100)}%`,
+                          height: '100%',
+                          backgroundColor: '#6366f1',
+                          borderRadius: '4px',
+                        }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#94a3b8' }}>
+                      <span>{u.question_count} questions</span>
+                      <span>{u.total_marks} marks total</span>
                     </div>
                   </div>
                 ))}
@@ -321,136 +533,368 @@ export default function StudentPyqInsights() {
             </div>
           )}
 
-          <div className="admin-content-card">
-            <h2 style={{ fontSize: '1.2rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.35rem' }}>
-              Unit-wise Marks & Question Distribution
-            </h2>
-            {syllabusStatus === 'PENDING' && (
-              <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.75rem' }}>
-                Official syllabus is not uploaded. Unit distribution will appear after syllabus ingestion.
+          {/* Study First Recommendations */}
+          {analysis.recommendations?.study_first && analysis.recommendations.study_first.length > 0 && (
+            <div className="admin-content-card" style={{ borderLeft: '4px solid #10b981' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem' }}>
+                <span style={{ color: '#10b981', fontSize: '1.1rem' }}>★</span>
+                <h2 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#f8fafc' }}>
+                  Top Priority Topics to Study First
+                </h2>
+              </div>
+              <p style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '1rem' }}>
+                Based on highest recurring paper appearance frequency, marks yield, and repeat patterns.
               </p>
-            )}
-            {analysis.unit_stats.length === 0 ? (
-              <EmptyState title="No Unit Data" description="Syllabus coverage is pending, so unit-wise weightage cannot be computed yet." />
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                {analysis.unit_stats.map((u) => (
-                  <div key={u.unit_number} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
-                      <span style={{ fontWeight: 600, color: '#f1f5f9' }}>
-                        Unit {u.unit_number}: {u.title}
-                      </span>
-                      <span style={{ color: '#94a3b8' }}>
-                        {u.question_count} questions - {u.total_marks} marks ({u.marks_percentage}%)
-                      </span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem' }}>
+                {analysis.recommendations.study_first.map((item, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      backgroundColor: 'rgba(16, 185, 129, 0.05)',
+                      border: '1px solid rgba(16, 185, 129, 0.2)',
+                      borderRadius: '8px',
+                      padding: '0.85rem 1rem',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <div>
+                      <div style={{ color: '#f1f5f9', fontWeight: 600, fontSize: '0.9rem' }}>{item.topic_title}</div>
+                      <div style={{ color: '#94a3b8', fontSize: '0.78rem', marginTop: '0.2rem' }}>
+                        {item.unit_number ? `Unit ${item.unit_number}` : ''} {item.unit_title ? `— ${item.unit_title}` : ''}
+                      </div>
                     </div>
-                    <div style={{ backgroundColor: 'rgba(255,255,255,0.08)', height: '10px', borderRadius: '5px', overflow: 'hidden' }}>
-                      <div style={{ width: `${Math.min(u.marks_percentage, 100)}%`, height: '100%', backgroundColor: '#6366f1', borderRadius: '5px' }} />
+                    <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <span style={{ fontSize: '1.1rem', fontWeight: 700, color: '#10b981' }}>{item.priority_score}</span>
+                      <span style={{ fontSize: '0.75rem', color: '#64748b' }}>/100</span>
                     </div>
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
+          {/* Main Topic Importance & Exam Frequency Section */}
           <div className="admin-content-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
               <div>
-                <h2 style={{ fontSize: '1.2rem', fontWeight: 600, color: '#f8fafc' }}>Topic Importance & Exam Frequency</h2>
-                <p style={{ color: '#94a3b8', fontSize: '0.85rem' }}>
-                  Ranked by frequency, known marks, recency, and repeats. Priority is a historical signal, not a prediction.
+                <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#f8fafc' }}>
+                  Important Syllabus Topics & Priority Index
+                </h2>
+                <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginTop: '0.2rem' }}>
+                  Every official topic is scored using 40% paper frequency, 30% marks yield, 20% recency, and 10% repeat evidence.
                 </p>
+              </div>
+
+              {/* Search & Filter Controls */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
+                {/* Search input */}
+                <input
+                  type="text"
+                  placeholder="Filter topics..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  style={{
+                    backgroundColor: '#1e293b',
+                    color: '#f8fafc',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '6px',
+                    padding: '0.4rem 0.75rem',
+                    fontSize: '0.82rem',
+                    width: '180px',
+                  }}
+                />
+
+                {/* Priority Filter */}
+                <select
+                  aria-label="Filter by Priority"
+                  value={selectedPriority}
+                  onChange={(e) => setSelectedPriority(e.target.value)}
+                  style={{
+                    backgroundColor: '#1e293b',
+                    color: '#f8fafc',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '6px',
+                    padding: '0.4rem 0.65rem',
+                    fontSize: '0.82rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="ALL">All Priorities</option>
+                  <option value="VERY_HIGH">Must Study</option>
+                  <option value="HIGH">High Priority</option>
+                  <option value="MEDIUM">Medium Priority</option>
+                  <option value="LOW">Low Frequency</option>
+                  <option value="INSUFFICIENT_DATA">Insufficient Data</option>
+                </select>
+
+                {/* Unit Filter */}
+                <select
+                  aria-label="Filter by Unit"
+                  value={selectedUnit}
+                  onChange={(e) => setSelectedUnit(e.target.value)}
+                  style={{
+                    backgroundColor: '#1e293b',
+                    color: '#f8fafc',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '6px',
+                    padding: '0.4rem 0.65rem',
+                    fontSize: '0.82rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="ALL">All Units</option>
+                  {availableUnits.map(([num, title]) => (
+                    <option key={num} value={String(num)}>
+                      Unit {num}: {title.slice(0, 30)}
+                    </option>
+                  ))}
+                  <option value="UNMAPPED">Unmapped</option>
+                </select>
               </div>
             </div>
 
-            {analysis.topic_insights.length === 0 ? (
-              <EmptyState title="No Topics Discovered Yet" description="No readable questions were available to classify for this subject." />
+            {filteredTopics.length === 0 ? (
+              <EmptyState
+                title="No Matching Topics"
+                description={
+                  searchQuery || selectedUnit !== 'ALL' || selectedPriority !== 'ALL'
+                    ? 'Try adjusting your unit or priority filters to see more topics.'
+                    : 'No topics are available for this subject yet.'
+                }
+              />
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                {analysis.topic_insights.map((t) => {
-                  const key = topicKey(t)
-                  const learningStatus = t.learning_status || 'NOT_STARTED'
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {filteredTopics.map((topic) => {
+                  const key = topicKey(topic)
+                  const learningStatus = topic.learning_status || 'NOT_STARTED'
+                  const isBookmarked = topic.topic_id ? bookmarkedTopicIds.has(topic.topic_id) : false
+
                   return (
-                    <div key={key} style={{ backgroundColor: 'rgba(30, 41, 59, 0.6)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: '8px', padding: '1rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                            <span style={{ fontWeight: 600, color: '#f8fafc', fontSize: '1rem' }}>{t.topic_title}</span>
-                            {getPriorityBadge(t.priority_category)}
-                            {(t.provisional || syllabusStatus === 'PENDING') && (
-                              <span style={{ backgroundColor: 'rgba(148, 163, 184, 0.15)', color: '#cbd5e1', fontSize: '0.7rem', padding: '0.2rem 0.4rem', borderRadius: '4px' }}>PROVISIONAL TOPIC</span>
+                    <div
+                      key={key}
+                      style={{
+                        backgroundColor: 'rgba(30, 41, 59, 0.65)',
+                        border: isBookmarked
+                          ? '1px solid rgba(234, 179, 8, 0.4)'
+                          : '1px solid rgba(255, 255, 255, 0.08)',
+                        borderRadius: '10px',
+                        padding: '1.25rem',
+                        transition: 'border-color 0.2s ease, transform 0.2s ease',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+                        {/* Topic Header & Unit */}
+                        <div style={{ flex: '1 1 320px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
+                            <span style={{ fontWeight: 700, color: '#f8fafc', fontSize: '1.1rem' }}>
+                              {topic.topic_title}
+                            </span>
+                            {getPriorityBadge(topic.priority_category, topic.priority_label)}
+                            {topic.provisional && (
+                              <span
+                                style={{
+                                  backgroundColor: 'rgba(148, 163, 184, 0.15)',
+                                  color: '#cbd5e1',
+                                  fontSize: '0.7rem',
+                                  padding: '0.2rem 0.45rem',
+                                  borderRadius: '4px',
+                                }}
+                              >
+                                Provisional
+                              </span>
                             )}
                           </div>
-                          <div style={{ color: '#94a3b8', fontSize: '0.8rem', marginTop: '0.2rem' }}>
-                            {t.unit_number ? `Unit ${t.unit_number} - ` : ''}Asked {t.frequency} times ({t.total_marks} known marks) - Last appeared {t.last_appeared_year || 'N/A'}
+
+                          <div style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: '0.65rem' }}>
+                            {topic.unit_number !== null
+                              ? `Unit ${topic.unit_number}${topic.unit_title ? ` — ${topic.unit_title}` : ''}`
+                              : 'General Syllabus Topic'}
                           </div>
-                          {t.why_important && <div style={{ color: '#64748b', fontSize: '0.78rem', marginTop: '0.3rem' }}>{t.why_important}</div>}
+
+                          {/* Historical Evidence Box */}
+                          {topic.why_important && (
+                            <div
+                              style={{
+                                backgroundColor: 'rgba(15, 23, 42, 0.6)',
+                                borderLeft: '3px solid #6366f1',
+                                borderRadius: '4px',
+                                padding: '0.6rem 0.85rem',
+                                color: '#cbd5e1',
+                                fontSize: '0.82rem',
+                                lineHeight: 1.45,
+                                marginBottom: '0.85rem',
+                              }}
+                            >
+                              <strong style={{ color: '#c7d2fe' }}>Historical Evidence: </strong>
+                              {topic.why_important}
+                            </div>
+                          )}
+
+                          {/* Key Metrics Grid */}
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', fontSize: '0.78rem' }}>
+                            <div
+                              style={{
+                                backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                                border: '1px solid rgba(255, 255, 255, 0.06)',
+                                borderRadius: '6px',
+                                padding: '0.35rem 0.65rem',
+                                color: '#e2e8f0',
+                              }}
+                            >
+                              <span style={{ color: '#94a3b8' }}>Exam Appearances: </span>
+                              <strong style={{ color: '#60a5fa' }}>
+                                {topic.distinct_papers_count ?? topic.papers_appeared ?? 0}
+                              </strong>{' '}
+                              of {analysis.total_papers} papers
+                            </div>
+
+                            <div
+                              style={{
+                                backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                                border: '1px solid rgba(255, 255, 255, 0.06)',
+                                borderRadius: '6px',
+                                padding: '0.35rem 0.65rem',
+                                color: '#e2e8f0',
+                              }}
+                            >
+                              <span style={{ color: '#94a3b8' }}>Questions: </span>
+                              <strong style={{ color: '#f8fafc' }}>{topic.frequency}</strong>
+                            </div>
+
+                            <div
+                              style={{
+                                backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                                border: '1px solid rgba(255, 255, 255, 0.06)',
+                                borderRadius: '6px',
+                                padding: '0.35rem 0.65rem',
+                                color: '#e2e8f0',
+                              }}
+                            >
+                              <span style={{ color: '#94a3b8' }}>Marks Yield: </span>
+                              <strong style={{ color: '#34d399' }}>{topic.total_marks}M</strong>
+                              {topic.avg_marks ? ` (avg ${topic.avg_marks}M)` : ''}
+                            </div>
+
+                            <div
+                              style={{
+                                backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                                border: '1px solid rgba(255, 255, 255, 0.06)',
+                                borderRadius: '6px',
+                                padding: '0.35rem 0.65rem',
+                                color: '#e2e8f0',
+                              }}
+                            >
+                              <span style={{ color: '#94a3b8' }}>Recency: </span>
+                              <strong>{topic.last_appeared_year || 'Not appeared'}</strong>
+                            </div>
+
+                            {(topic.cie_frequency > 0 || topic.see_frequency > 0) && (
+                              <div
+                                style={{
+                                  backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                                  border: '1px solid rgba(255, 255, 255, 0.06)',
+                                  borderRadius: '6px',
+                                  padding: '0.35rem 0.65rem',
+                                  color: '#e2e8f0',
+                                }}
+                              >
+                                <span style={{ color: '#94a3b8' }}>CIE: </span>
+                                <strong>{topic.cie_frequency}</strong>
+                                <span style={{ color: '#94a3b8', marginLeft: '0.4rem' }}>SEE: </span>
+                                <strong>{topic.see_frequency}</strong>
+                              </div>
+                            )}
+
+                            {(topic.repeat_count || 0) > 0 && (
+                              <div
+                                style={{
+                                  backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                                  border: '1px solid rgba(16, 185, 129, 0.25)',
+                                  borderRadius: '6px',
+                                  padding: '0.35rem 0.65rem',
+                                  color: '#34d399',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                <span>{topic.repeat_count} repeat links</span>
+                              </div>
+                            )}
+                          </div>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        {/* Priority Score & Student Actions */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'flex-end',
+                            gap: '0.85rem',
+                            minWidth: '180px',
+                          }}
+                        >
+                          {/* Priority Score Meter */}
                           <div style={{ textAlign: 'right' }}>
-                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#a855f7' }}>
-                              {t.priority_score}<span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>/100</span>
+                            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'flex-end', gap: '0.2rem' }}>
+                              <span style={{ fontSize: '1.4rem', fontWeight: 800, color: '#c084fc' }}>
+                                {topic.priority_score}
+                              </span>
+                              <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>/100</span>
                             </div>
-                            <div style={{ fontSize: '0.75rem', color: '#64748b' }}>Priority Index</div>
+                            <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Priority Index</div>
                           </div>
 
-                          <select
-                            aria-label={`Learning status for ${t.topic_title}`}
-                            value={learningStatus}
-                            disabled={savingTopic === key}
-                            onChange={(e) => setTopicStatus(t, e.target.value)}
-                            style={{ backgroundColor: '#0f172a', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '6px', padding: '0.35rem 0.5rem', fontSize: '0.78rem' }}
-                          >
-                            {LEARNING_OPTIONS.map((option) => (
-                              <option key={option.value} value={option.value}>{option.label}</option>
-                            ))}
-                          </select>
+                          {/* Action Buttons */}
+                          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            {/* Topic Bookmark Toggle */}
+                            {topic.topic_id && (
+                              <button
+                                type="button"
+                                onClick={() => toggleTopicBookmark(topic)}
+                                className={`content-btn ${isBookmarked ? 'is-primary' : 'is-secondary'}`}
+                                style={{
+                                  fontSize: '0.78rem',
+                                  padding: '0.35rem 0.75rem',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem',
+                                  borderColor: isBookmarked ? '#eab308' : undefined,
+                                  backgroundColor: isBookmarked ? 'rgba(234, 179, 8, 0.15)' : undefined,
+                                  color: isBookmarked ? '#fde047' : undefined,
+                                }}
+                                title={isBookmarked ? 'Remove topic bookmark' : 'Bookmark this topic for revision'}
+                              >
+                                <span>{isBookmarked ? '★' : '☆'}</span>
+                                <span>{isBookmarked ? 'Bookmarked' : 'Bookmark Topic'}</span>
+                              </button>
+                            )}
 
-                          <button
-                            type="button"
-                            onClick={() => setExpandedTopic(expandedTopic === key ? null : key)}
-                            className="content-btn is-secondary"
-                            style={{ fontSize: '0.8rem', padding: '0.3rem 0.6rem' }}
-                          >
-                            {expandedTopic === key ? 'Hide Questions' : 'View Questions'}
-                          </button>
+                            {/* Learning Status Select */}
+                            <select
+                              aria-label={`Learning status for ${topic.topic_title}`}
+                              value={learningStatus}
+                              disabled={savingTopic === key}
+                              onChange={(e) => setTopicStatus(topic, e.target.value)}
+                              style={{
+                                backgroundColor: '#0f172a',
+                                color: '#e2e8f0',
+                                border: '1px solid rgba(255,255,255,0.15)',
+                                borderRadius: '6px',
+                                padding: '0.35rem 0.6rem',
+                                fontSize: '0.78rem',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {LEARNING_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
                       </div>
-
-                      {expandedTopic === key && t.sample_questions && t.sample_questions.length > 0 && (
-                        <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
-                          <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#cbd5e1', marginBottom: '0.4rem' }}>
-                            Historical Exam Questions:
-                          </div>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                            {t.sample_questions.map((sq, idx) => {
-                              const isBookmarked = sq.question_id ? bookmarkedIds.has(sq.question_id) : false
-                              return (
-                                <div key={`${sq.question_number}-${idx}`} style={{ backgroundColor: 'rgba(15, 23, 42, 0.6)', padding: '0.5rem 0.75rem', borderRadius: '4px', fontSize: '0.85rem', color: '#e2e8f0', display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
-                                  <div>
-                                    <span style={{ color: '#60a5fa', fontWeight: 600, marginRight: '0.4rem' }}>
-                                      Q{sq.question_number} {sq.year ? `(${sq.year})` : ''}:
-                                    </span>
-                                    {sq.text}
-                                    {sq.marks && <span style={{ color: '#94a3b8', marginLeft: '0.5rem' }}>[{sq.marks}M]</span>}
-                                  </div>
-                                  {sq.question_id && (
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleBookmark(sq.question_id)}
-                                      className="content-btn is-secondary"
-                                      style={{ fontSize: '0.72rem', padding: '0.2rem 0.45rem', whiteSpace: 'nowrap', height: 'fit-content' }}
-                                    >
-                                      {isBookmarked ? 'Bookmarked' : 'Bookmark'}
-                                    </button>
-                                  )}
-                                </div>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )
                 })}
@@ -458,26 +902,59 @@ export default function StudentPyqInsights() {
             )}
           </div>
 
+          {/* Bookmarked Topics Section */}
           <div className="admin-content-card">
-            <h2 style={{ fontSize: '1.2rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.35rem' }}>
-              Bookmarked PYQ Questions
-            </h2>
-            <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.75rem' }}>
-              Your saved questions for focused revision.
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem' }}>
+              <span style={{ color: '#eab308', fontSize: '1.1rem' }}>★</span>
+              <h2 style={{ fontSize: '1.2rem', fontWeight: 700, color: '#f8fafc' }}>
+                Your Bookmarked Topics for Revision
+              </h2>
+            </div>
+            <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' }}>
+              High-yield syllabus topics saved to your personal study list.
             </p>
-            {bookmarks.length === 0 ? (
-              <EmptyState title="No Bookmarked Questions" description="Bookmark questions from the topic list to build a revision set." />
+
+            {subjectBookmarkedTopics.length === 0 ? (
+              <EmptyState
+                title="No Topics Bookmarked"
+                description="Click 'Bookmark Topic' on any high-priority topic card above to save it here for targeted revision."
+              />
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {bookmarks.map((question) => (
-                  <div key={question.id} style={{ backgroundColor: 'rgba(30, 41, 59, 0.55)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: '6px', padding: '0.7rem 0.9rem', display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
+                {subjectBookmarkedTopics.map((bm) => (
+                  <div
+                    key={bm.bookmark_id}
+                    style={{
+                      backgroundColor: 'rgba(30, 41, 59, 0.6)',
+                      border: '1px solid rgba(234, 179, 8, 0.3)',
+                      borderRadius: '8px',
+                      padding: '0.85rem 1rem',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.75rem',
+                    }}
+                  >
                     <div>
-                      <div style={{ color: '#60a5fa', fontSize: '0.8rem', fontWeight: 600 }}>
-                        Q{question.question_number} - {question.paper.title} {question.paper.examination_year || ''}
+                      <div style={{ color: '#f8fafc', fontWeight: 600, fontSize: '0.9rem' }}>{bm.topic_title}</div>
+                      <div style={{ color: '#94a3b8', fontSize: '0.78rem', marginTop: '0.2rem' }}>
+                        Unit {bm.unit_number}: {bm.unit_title}
                       </div>
-                      <div style={{ color: '#e2e8f0', fontSize: '0.85rem', marginTop: '0.2rem' }}>{question.extracted_text}</div>
                     </div>
-                    <button type="button" onClick={() => toggleBookmark(question.id)} className="content-btn is-secondary" style={{ fontSize: '0.75rem', padding: '0.25rem 0.5rem', height: 'fit-content' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = analysis.topic_insights.find((t) => t.topic_id === bm.topic_id)
+                        if (target) toggleTopicBookmark(target)
+                        else {
+                          removeTopicBookmark(session, bm.topic_id)
+                            .then(() => loadTopicBookmarks())
+                            .catch(() => notifications.error('Failed to remove bookmark'))
+                        }
+                      }}
+                      className="content-btn is-secondary"
+                      style={{ fontSize: '0.75rem', padding: '0.25rem 0.55rem', height: 'fit-content' }}
+                    >
                       Remove
                     </button>
                   </div>
@@ -485,86 +962,6 @@ export default function StudentPyqInsights() {
               </div>
             )}
           </div>
-
-          {analysis.repeated_clusters && analysis.repeated_clusters.length > 0 && (
-            <div className="admin-content-card">
-              <h2 style={{ fontSize: '1.2rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.5rem' }}>
-                Frequently Repeated Questions
-              </h2>
-              <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' }}>
-                Exact or reworded questions that have appeared across multiple exam cycles.
-              </p>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                {analysis.repeated_clusters.map((c, idx) => (
-                  <div key={idx} style={{ backgroundColor: 'rgba(30, 41, 59, 0.5)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: '8px', padding: '0.9rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
-                      <span style={{ color: '#34d399', fontSize: '0.8rem', fontWeight: 600 }}>
-                        {c.repeat_category.replace(/_/g, ' ')} - {Math.round(c.similarity_score * 100)}% Match
-                      </span>
-                      {c.source_marks && <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>{c.source_marks} Marks</span>}
-                    </div>
-                    <div style={{ color: '#f1f5f9', fontSize: '0.9rem', marginBottom: '0.4rem' }}>&quot;{c.source_text}&quot;</div>
-                    {c.explanation && <div style={{ color: '#64748b', fontSize: '0.75rem' }}>{c.explanation}</div>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
-            <div className="admin-content-card">
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.75rem' }}>
-                High-Return Topics (Study First)
-              </h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {analysis.recommendations?.study_first?.length ? (
-                  analysis.recommendations.study_first.map((item, idx) => (
-                    <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', backgroundColor: 'rgba(255,255,255,0.03)', padding: '0.6rem 0.8rem', borderRadius: '6px' }}>
-                      <span style={{ color: '#e2e8f0', fontSize: '0.9rem' }}>
-                        {idx + 1}. {item.topic_title} {item.unit_number ? `(Unit ${item.unit_number})` : ''}
-                      </span>
-                      <span style={{ color: '#a855f7', fontWeight: 600, fontSize: '0.85rem' }}>{item.priority_score} pts</span>
-                    </div>
-                  ))
-                ) : (
-                  <div style={{ color: '#94a3b8', fontSize: '0.85rem' }}>No topic recommendations yet.</div>
-                )}
-              </div>
-            </div>
-
-            <div className="admin-content-card">
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.75rem' }}>
-                Syllabus Coverage Gaps
-              </h3>
-              {syllabusStatus === 'PENDING' ? (
-                <div style={{ color: '#c7d2fe', fontSize: '0.85rem' }}>
-                  Coverage gaps are pending because no official syllabus is uploaded. Provisional topics are not treated as official syllabus coverage.
-                </div>
-              ) : analysis.recommendations?.coverage_gaps?.length === 0 ? (
-                <div style={{ color: '#10b981', fontSize: '0.85rem' }}>All syllabus topics have appeared in past exams.</div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  {analysis.recommendations?.coverage_gaps?.slice(0, 5).map((gap, idx) => (
-                    <div key={idx} style={{ backgroundColor: 'rgba(255,255,255,0.03)', padding: '0.6rem 0.8rem', borderRadius: '6px', fontSize: '0.85rem', color: '#cbd5e1' }}>
-                      Unit {gap.unit_number}: <strong>{gap.topic_title}</strong>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {analysis.recommendations?.data_notes && analysis.recommendations.data_notes.length > 0 && (
-            <div className="admin-content-card">
-              <h3 style={{ fontSize: '1rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.5rem' }}>Data Notes</h3>
-              <ul style={{ margin: 0, paddingLeft: '1.2rem', color: '#94a3b8', fontSize: '0.82rem' }}>
-                {analysis.recommendations.data_notes.map((note, idx) => (
-                  <li key={idx}>{note}</li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
       )}
     </section>

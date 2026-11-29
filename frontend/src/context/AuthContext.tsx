@@ -36,6 +36,33 @@ function restoreStoredSession(): Promise<AuthSession | null> {
   const restore = (async () => {
     try {
       const previous = JSON.parse(saved) as AuthSession
+
+      // First check if current access token is still valid before rotating refresh token
+      if (previous.access_token) {
+        try {
+          const currentUser = await api.get<{
+            id: string
+            role: AuthProfile['role']
+            onboarding_completed: boolean
+          }>('/auth/me', {
+            headers: { Authorization: `Bearer ${previous.access_token}` },
+            timeout: 10_000,
+          })
+          if (currentUser.data.id && ['STUDENT', 'ADMIN_FACULTY'].includes(currentUser.data.role)) {
+            return {
+              ...previous,
+              profile: {
+                id: currentUser.data.id,
+                role: currentUser.data.role,
+                onboarding_completed: currentUser.data.onboarding_completed,
+              },
+            }
+          }
+        } catch {
+          // Token expired or invalid, proceed to refresh
+        }
+      }
+
       if (!previous.refresh_token) {
         localStorage.removeItem('pyqverse_session')
         return null
