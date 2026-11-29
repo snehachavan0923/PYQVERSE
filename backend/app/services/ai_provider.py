@@ -111,6 +111,9 @@ class QuestionClassificationResult:
     provisional: bool = False
     model_name: str = "pyqverse-rule-engine-v1"
     model_provider: str = "rule_keyword"
+    topic_id: Optional[Any] = None
+    secondary_topic_id: Optional[Any] = None
+    secondary_topic_title: Optional[str] = None
 
 
 @dataclass
@@ -287,56 +290,132 @@ class RuleAndKeywordAIProvider(BaseAIProvider):
 
         best_unit_num: Optional[int] = None
         best_unit_title: Optional[str] = None
+        best_topic_id: Optional[Any] = None
         best_topic_title: Optional[str] = None
+        best_subtopic: Optional[str] = None
         best_confidence: float = 0.0
+        best_reason: str = ""
+        second_topic_id: Optional[Any] = None
+        second_topic_title: Optional[str] = None
         related_concepts: List[str] = []
 
+        rules = _subject_rules(subject_code)
+
         if syllabus_units:
+            candidates: List[Tuple[float, Dict[str, Any], int, str, str, str]] = []
+
             for unit in syllabus_units:
                 unit_num = unit.get("order_index", 1)
                 unit_title = unit.get("title", "")
                 for topic in unit.get("topics", []):
+                    t_id = topic.get("id")
                     topic_title = topic.get("title", "")
-                    topic_tokens = tokenize_clean(topic_title)
-                    jaccard = calculate_jaccard_similarity(q_tokens, topic_tokens)
-                    token_overlap = len(set(q_tokens).intersection(set(topic_tokens)))
-                    score = jaccard * 0.7 + (min(token_overlap, 3) / 3.0) * 0.3
-                    if score > best_confidence:
-                        best_confidence = score
-                        best_unit_num = unit_num
-                        best_unit_title = unit_title
-                        best_topic_title = topic_title
-                    for subtopic in topic.get("subtopics", []):
-                        subtopic_title = subtopic.get("title", "")
-                        if calculate_jaccard_similarity(q_tokens, tokenize_clean(subtopic_title)) > 0.3:
-                            related_concepts.append(subtopic_title)
+                    t_lower = topic_title.lower()
+                    t_tokens = tokenize_clean(topic_title)
 
-            if best_confidence < 0.35:
-                for unit in syllabus_units:
-                    unit_similarity = calculate_jaccard_similarity(
-                        q_tokens, tokenize_clean(unit.get("title", ""))
-                    )
-                    if unit_similarity > best_confidence:
-                        best_confidence = round(unit_similarity, 2)
-                        best_unit_num = unit.get("order_index", 1)
-                        best_unit_title = unit.get("title", "")
+                    score = 0.0
+                    sub_hit = None
+                    reason = ""
+
+                    # 1. Topic title exact phrase or keyword match
+                    if len(topic_title) > 3 and _keyword_present(lower_q, t_lower):
+                        score = max(score, 0.78)
+                        sub_hit = topic_title
+                        reason = f"Matches syllabus topic title '{topic_title}'"
+                    else:
+                        jac = calculate_jaccard_similarity(q_tokens, t_tokens)
+                        if jac > 0.30:
+                            jac_score = 0.52 + jac * 0.35
+                            if jac_score > score:
+                                score = jac_score
+                                reason = f"Topic title token overlap with '{topic_title}'"
+
+                    # 2. Subtopics matching (exact terms, key phrases, token overlap)
+                    for sub in topic.get("subtopics", []):
+                        sub_title = sub.get("title", "") if isinstance(sub, dict) else str(sub)
+                        sub_lower = sub_title.lower()
+                        sub_tokens = tokenize_clean(sub_title)
+
+                        if len(sub_title) > 3 and _keyword_present(lower_q, sub_lower):
+                            phrase_score = 0.86 + min(len(sub_tokens) * 0.02, 0.09)
+                            if phrase_score > score:
+                                score = phrase_score
+                                sub_hit = sub_title
+                                reason = f"Matches syllabus subtopic '{sub_title}' in Unit {unit_num}"
+                            if sub_title not in related_concepts:
+                                related_concepts.append(sub_title)
+                        else:
+                            overlap = set(q_tokens).intersection(set(sub_tokens))
+                            if len(overlap) >= 2:
+                                overlap_score = 0.68 + min(len(overlap) * 0.05, 0.18)
+                                if overlap_score > score:
+                                    score = overlap_score
+                                    sub_hit = sub_title
+                                    reason = f"Matched subtopic keywords ({', '.join(list(overlap)[:3])}) in '{sub_title}'"
+                                if sub_title not in related_concepts:
+                                    related_concepts.append(sub_title)
+                            elif len(overlap) == 1 and score < 0.50:
+                                single_score = 0.48
+                                if single_score > score:
+                                    score = single_score
+                                    sub_hit = sub_title
+                                    reason = f"Single keyword match with '{sub_title}'"
+
+                    # 3. Domain keyword rules alignment
+                    for rule_topic, keywords in rules:
+                        rule_hits = [kw for kw in keywords if _keyword_present(lower_q, kw)]
+                        if rule_hits:
+                            rule_align = (
+                                rule_topic.lower() in t_lower
+                                or t_lower in rule_topic.lower()
+                                or rule_topic.lower() in unit_title.lower()
+                                or any(
+                                    kw in t_lower
+                                    or any(kw in (s.get("title", "").lower() if isinstance(s, dict) else str(s).lower()) for s in topic.get("subtopics", []))
+                                    for kw in rule_hits
+                                )
+                            )
+                            if rule_align:
+                                rule_score = 0.72 + min(len(rule_hits) * 0.06, 0.22)
+                                if rule_score > score:
+                                    score = rule_score
+                                    sub_hit = rule_hits[0].title()
+                                    reason = f"Domain evidence ({', '.join(rule_hits[:3])}) aligns with Unit {unit_num} '{topic_title}'"
+
+                    if score > 0.20:
+                        candidates.append((score, topic, unit_num, unit_title, sub_hit or topic_title, reason))
+
+            if candidates:
+                candidates.sort(key=lambda c: c[0], reverse=True)
+                top = candidates[0]
+                best_confidence = min(round(top[0], 2), 0.95)
+                best_topic_id = top[1].get("id")
+                best_topic_title = top[1].get("title")
+                best_unit_num = top[2]
+                best_unit_title = top[3]
+                best_subtopic = top[4]
+                best_reason = top[5]
+
+                # Check for secondary topic in distinct unit
+                for other in candidates[1:]:
+                    if other[2] != best_unit_num and other[0] >= 0.45:
+                        second_topic_id = other[1].get("id")
+                        second_topic_title = other[1].get("title")
+                        break
 
         if syllabus_units and best_topic_title and best_confidence >= 0.35:
-            confidence = min(round(best_confidence, 2), 0.95)
+            confidence = best_confidence
             provisional = confidence < 0.65
             main_topic = best_topic_title
-            subtopic = related_concepts[0] if related_concepts else "Core Concepts"
-            explanation = (
-                f"Mapped with {confidence:.2f} confidence to syllabus unit {best_unit_num} "
-                "based on topic keyword alignment."
+            subtopic = best_subtopic or (related_concepts[0] if related_concepts else "Core Concepts")
+            explanation = best_reason or (
+                f"Mapped with {confidence:.2f} confidence to syllabus unit {best_unit_num} '{best_topic_title}'."
             )
             if provisional:
-                explanation = (
-                    f"Moderate/low confidence ({confidence:.2f}) mapping to syllabus topics. "
-                    "Flagged for review."
-                )
+                explanation = f"Moderate/low confidence ({confidence:.2f}) mapping to syllabus topics. Flagged for review."
             if not related_concepts:
                 related_concepts = [token.title() for token in q_tokens[:4]]
+
             return QuestionClassificationResult(
                 main_topic=main_topic,
                 subtopic=subtopic,
@@ -347,11 +426,14 @@ class RuleAndKeywordAIProvider(BaseAIProvider):
                 unit_number=best_unit_num,
                 suggested_unit_title=best_unit_title,
                 suggested_topic_title=best_topic_title,
-                confidence=max(confidence, 0.35),
+                confidence=confidence,
                 explanation=explanation,
                 provisional=provisional,
                 model_name=self.model_name,
                 model_provider=self.model_provider,
+                topic_id=best_topic_id,
+                secondary_topic_id=second_topic_id,
+                secondary_topic_title=second_topic_title,
             )
 
         discovered = discover_provisional_topic(question_text, subject_code, subject_name)
@@ -370,6 +452,9 @@ class RuleAndKeywordAIProvider(BaseAIProvider):
             provisional=True,
             model_name="pyqverse-topic-discovery-v1",
             model_provider=self.model_provider,
+            topic_id=None,
+            secondary_topic_id=None,
+            secondary_topic_title=None,
         )
 
     def compare_questions(

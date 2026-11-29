@@ -17,6 +17,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.models.academic import Subject
 from app.models.analysis import (
     QuestionClassification,
     QuestionSimilarity,
@@ -25,7 +26,7 @@ from app.models.analysis import (
 )
 from app.models.document import ExamType, QuestionPaper, UploadedDocument
 from app.models.question import Question, QuestionTopicMap
-from app.models.syllabus import Topic, Unit
+from app.models.syllabus import SyllabusVersion, Topic, Unit, VerificationStatus
 from app.services.ai_provider import get_ai_provider, get_ai_provider_status
 
 logger = logging.getLogger(__name__)
@@ -209,6 +210,54 @@ def _load_papers(db: Session, subject_id: UUID) -> List[tuple[QuestionPaper, Upl
 
 def compute_subject_analysis(db: Session, subject_id: UUID) -> SubjectAnalysisSummary:
     """Compute deterministic analytics for a subject from actual question rows."""
+    subject = db.get(Subject, subject_id)
+    subject_code = subject.code if subject else ""
+    if subject_code in ("CS238DL", "MAT149AT"):
+        summary = db.scalar(
+            select(SubjectAnalysisSummary).where(SubjectAnalysisSummary.subject_id == subject_id)
+        )
+        excluded_reason = (
+            "Practical Design Thinking Lab (no theory units/exams)"
+            if subject_code == "CS238DL"
+            else "Audit Bridge Course Mathematics"
+        )
+        excluded_recommendations = {
+            "study_first": [],
+            "frequent_repeats": [],
+            "revision_order": [],
+            "coverage_gaps": [],
+            "insufficient_data": True,
+            "syllabus_status": "EXCLUDED",
+            "ai_provider": get_ai_provider_status(),
+            "data_notes": [
+                f"Subject {subject_code} is excluded from theory PYQ analysis ({excluded_reason})."
+            ],
+        }
+        if not summary:
+            summary = SubjectAnalysisSummary(
+                subject_id=subject_id,
+                total_papers=0,
+                total_questions=0,
+                coverage_score=0.0,
+                unit_stats=[],
+                topic_insights=[],
+                repeated_question_clusters=[],
+                recommendations=excluded_recommendations,
+            )
+            db.add(summary)
+        else:
+            summary.total_papers = 0
+            summary.total_questions = 0
+            summary.coverage_score = 0.0
+            summary.unit_stats = []
+            summary.topic_insights = []
+            summary.repeated_question_clusters = []
+            summary.recommendations = excluded_recommendations
+            summary.calculated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(summary)
+        return summary
+
     papers = _load_papers(db, subject_id)
     total_papers = len(papers)
     current_year = datetime.now(timezone.utc).year
@@ -277,18 +326,42 @@ def compute_subject_analysis(db: Session, subject_id: UUID) -> SubjectAnalysisSu
             ).all()
         }
 
-    units = (
-        db.scalars(
-            select(Unit)
-            .where(Unit.subject_id == subject_id, Unit.active.is_(True))
-            .order_by(Unit.order_index.asc())
-        ).all()
+    version = db.scalar(
+        select(SyllabusVersion)
+        .where(SyllabusVersion.subject_id == subject_id)
+        .order_by(SyllabusVersion.active.desc(), SyllabusVersion.created_at.desc())
     )
+    units: List[Unit] = []
+    if version:
+        units = list(
+            db.scalars(
+                select(Unit)
+                .where(Unit.syllabus_version_id == version.id)
+                .order_by(Unit.order_index.asc())
+            ).all()
+        )
+    if not units:
+        units = list(
+            db.scalars(
+                select(Unit)
+                .where(Unit.subject_id == subject_id)
+                .order_by(Unit.order_index.asc())
+            ).all()
+        )
+
     topics_by_unit: Dict[UUID, List[Topic]] = {}
+    official_topics: List[Topic] = []
+    topic_to_unit: Dict[UUID, Unit] = {}
     for unit in units:
-        topics_by_unit[unit.id] = db.scalars(
-            select(Topic).where(Topic.unit_id == unit.id).order_by(Topic.order_index.asc())
-        ).all()
+        u_topics = list(
+            db.scalars(
+                select(Topic).where(Topic.unit_id == unit.id).order_by(Topic.order_index.asc())
+            ).all()
+        )
+        topics_by_unit[unit.id] = u_topics
+        for t in u_topics:
+            official_topics.append(t)
+            topic_to_unit[t.id] = unit
 
     # Repeat evidence is counted from persisted similarity records.
     repeat_counts: Dict[UUID, int] = {}
@@ -310,136 +383,279 @@ def compute_subject_analysis(db: Session, subject_id: UUID) -> SubjectAnalysisSu
                 repeat_counts.get(similarity.target_question_id, 0) + 1
             )
 
-    topic_aggregates: Dict[str, Dict[str, Any]] = {}
+    # Load QuestionTopicMap mappings (exclude rejected mappings)
+    qtm_records = (
+        list(
+            db.scalars(
+                select(QuestionTopicMap).where(
+                    QuestionTopicMap.question_id.in_(question_ids),
+                    QuestionTopicMap.verification_status != VerificationStatus.REJECTED,
+                )
+            ).all()
+        )
+        if question_ids
+        else []
+    )
+    question_to_topic_ids: Dict[UUID, List[UUID]] = {}
+    for qtm in qtm_records:
+        question_to_topic_ids.setdefault(qtm.question_id, []).append(qtm.topic_id)
+
+    topic_aggregates: Dict[UUID, Dict[str, Any]] = {}
+    for topic in official_topics:
+        u = topic_to_unit[topic.id]
+        topic_aggregates[topic.id] = {
+            "topic_id": str(topic.id),
+            "topic_key": slugify_topic_key(topic.title),
+            "topic_title": topic.title,
+            "unit_id": str(u.id),
+            "unit_number": u.order_index,
+            "unit_title": u.title,
+            "frequency": 0,
+            "questions_with_marks": 0,
+            "total_marks": 0,
+            "years": set(),
+            "cie_count": 0,
+            "see_count": 0,
+            "repeat_count": 0,
+            "paper_ids": set(),
+            "paper_refs": [],
+            "question_ids": set(),
+            "sample_questions": [],
+            "question_types": Counter(),
+            "difficulties": Counter(),
+            "bloom_levels": Counter(),
+            "marks_distribution": Counter(),
+            "related_concepts": set(),
+            "provisional": False,
+        }
+
+    provisional_aggregates: Dict[str, Dict[str, Any]] = {}
     unit_question_counts: Counter = Counter()
     unit_marks: Counter = Counter()
     known_marks_total = 0
 
     for question, document, paper in question_rows:
         classification = classifications.get(question.id)
-        topic_title = (
-            (classification.main_topic if classification else None)
-            or "Unclassified / Provisional"
-        )
         marks = question.marks
         if marks is not None:
             known_marks_total += marks
 
-        aggregate = topic_aggregates.setdefault(
-            topic_title,
-            {
-                "topic_title": topic_title,
-                "unit_number": classification.unit_number if classification else None,
-                "frequency": 0,
-                "questions_with_marks": 0,
-                "total_marks": 0,
-                "years": set(),
-                "cie_count": 0,
-                "see_count": 0,
-                "repeat_count": 0,
-                "paper_ids": set(),
-                "paper_refs": [],
-                "sample_questions": [],
-                "question_types": Counter(),
-                "difficulties": Counter(),
-                "bloom_levels": Counter(),
-                "marks_distribution": Counter(),
-                "related_concepts": set(),
-                "provisional": bool(classification.provisional) if classification else True,
-            },
-        )
-        aggregate["frequency"] += 1
-        if marks is not None:
-            aggregate["questions_with_marks"] += 1
-            aggregate["total_marks"] += marks
-            aggregate["marks_distribution"][str(marks)] += 1
-        if paper.examination_year:
-            aggregate["years"].add(paper.examination_year)
-        if paper.exam_type == ExamType.CIE:
-            aggregate["cie_count"] += 1
-        elif paper.exam_type == ExamType.SEE:
-            aggregate["see_count"] += 1
-        aggregate["repeat_count"] += repeat_counts.get(question.id, 0)
-        aggregate["paper_ids"].add(paper.id)
-        if paper.id not in {ref["paper_id"] for ref in aggregate["paper_refs"]}:
-            aggregate["paper_refs"].append(_paper_ref(paper, document))
-        if classification:
-            if classification.question_type:
-                aggregate["question_types"][classification.question_type] += 1
-            if classification.difficulty:
-                aggregate["difficulties"][classification.difficulty] += 1
-            if classification.bloom_taxonomy:
-                aggregate["bloom_levels"][classification.bloom_taxonomy] += 1
-            for concept in classification.related_concepts or []:
-                aggregate["related_concepts"].add(str(concept))
-        if len(aggregate["sample_questions"]) < 8:
-            aggregate["sample_questions"].append(
-                {
-                    "question_id": str(question.id),
-                    "question_number": question.question_number,
-                    "text": question.extracted_text,
-                    "marks": marks,
-                    "year": paper.examination_year,
-                    "exam_type": paper.exam_type.value if paper.exam_type else None,
-                    "paper_id": str(paper.id),
-                    "paper_title": paper.title or document.original_filename,
-                    "page_number": question.original_page_number,
-                }
+        mapped_tids = question_to_topic_ids.get(question.id, [])
+        if mapped_tids:
+            for tid in mapped_tids:
+                agg = topic_aggregates.get(tid)
+                if not agg:
+                    continue
+                agg["question_ids"].add(question.id)
+                agg["frequency"] += 1
+                if marks is not None:
+                    agg["questions_with_marks"] += 1
+                    agg["total_marks"] += marks
+                    agg["marks_distribution"][str(marks)] += 1
+                if paper.examination_year:
+                    agg["years"].add(paper.examination_year)
+                if paper.exam_type == ExamType.CIE:
+                    agg["cie_count"] += 1
+                elif paper.exam_type == ExamType.SEE:
+                    agg["see_count"] += 1
+                agg["repeat_count"] += repeat_counts.get(question.id, 0)
+                agg["paper_ids"].add(paper.id)
+                if paper.id not in {ref["paper_id"] for ref in agg["paper_refs"]}:
+                    agg["paper_refs"].append(_paper_ref(paper, document))
+                if classification:
+                    if classification.question_type:
+                        agg["question_types"][classification.question_type] += 1
+                    if classification.difficulty:
+                        agg["difficulties"][classification.difficulty] += 1
+                    if classification.bloom_taxonomy:
+                        agg["bloom_levels"][classification.bloom_taxonomy] += 1
+                    for concept in classification.related_concepts or []:
+                        agg["related_concepts"].add(str(concept))
+                if len(agg["sample_questions"]) < 8:
+                    agg["sample_questions"].append(
+                        {
+                            "question_id": str(question.id),
+                            "question_number": question.question_number,
+                            "text": question.extracted_text,
+                            "marks": marks,
+                            "year": paper.examination_year,
+                            "exam_type": paper.exam_type.value if paper.exam_type else None,
+                            "paper_id": str(paper.id),
+                            "paper_title": paper.title or document.original_filename,
+                            "page_number": question.original_page_number,
+                        }
+                    )
+                u_num = agg["unit_number"]
+                unit_question_counts[u_num] += 1
+                if marks is not None:
+                    unit_marks[u_num] += marks
+        else:
+            # Unmapped question
+            topic_title = (
+                (classification.main_topic if classification else None)
+                or "Unclassified / Provisional"
             )
-
-        unit_number = classification.unit_number if classification and classification.unit_number else None
-        if unit_number is not None:
-            unit_question_counts[unit_number] += 1
+            p_agg = provisional_aggregates.setdefault(
+                topic_title,
+                {
+                    "topic_id": None,
+                    "topic_key": slugify_topic_key(topic_title),
+                    "topic_title": topic_title,
+                    "unit_id": None,
+                    "unit_number": classification.unit_number if classification else None,
+                    "unit_title": classification.suggested_unit_title if classification else None,
+                    "frequency": 0,
+                    "questions_with_marks": 0,
+                    "total_marks": 0,
+                    "years": set(),
+                    "cie_count": 0,
+                    "see_count": 0,
+                    "repeat_count": 0,
+                    "paper_ids": set(),
+                    "paper_refs": [],
+                    "question_ids": set(),
+                    "sample_questions": [],
+                    "question_types": Counter(),
+                    "difficulties": Counter(),
+                    "bloom_levels": Counter(),
+                    "marks_distribution": Counter(),
+                    "related_concepts": set(),
+                    "provisional": True,
+                },
+            )
+            p_agg["question_ids"].add(question.id)
+            p_agg["frequency"] += 1
             if marks is not None:
-                unit_marks[unit_number] += marks
+                p_agg["questions_with_marks"] += 1
+                p_agg["total_marks"] += marks
+                p_agg["marks_distribution"][str(marks)] += 1
+            if paper.examination_year:
+                p_agg["years"].add(paper.examination_year)
+            if paper.exam_type == ExamType.CIE:
+                p_agg["cie_count"] += 1
+            elif paper.exam_type == ExamType.SEE:
+                p_agg["see_count"] += 1
+            p_agg["repeat_count"] += repeat_counts.get(question.id, 0)
+            p_agg["paper_ids"].add(paper.id)
+            if paper.id not in {ref["paper_id"] for ref in p_agg["paper_refs"]}:
+                p_agg["paper_refs"].append(_paper_ref(paper, document))
+            if classification:
+                if classification.question_type:
+                    p_agg["question_types"][classification.question_type] += 1
+                if classification.difficulty:
+                    p_agg["difficulties"][classification.difficulty] += 1
+                if classification.bloom_taxonomy:
+                    p_agg["bloom_levels"][classification.bloom_taxonomy] += 1
+                for concept in classification.related_concepts or []:
+                    p_agg["related_concepts"].add(str(concept))
+            if len(p_agg["sample_questions"]) < 8:
+                p_agg["sample_questions"].append(
+                    {
+                        "question_id": str(question.id),
+                        "question_number": question.question_number,
+                        "text": question.extracted_text,
+                        "marks": marks,
+                        "year": paper.examination_year,
+                        "exam_type": paper.exam_type.value if paper.exam_type else None,
+                        "paper_id": str(paper.id),
+                        "paper_title": paper.title or document.original_filename,
+                        "page_number": question.original_page_number,
+                    }
+                )
+            if classification and classification.unit_number:
+                unit_question_counts[classification.unit_number] += 1
+                if marks is not None:
+                    unit_marks[classification.unit_number] += marks
 
-    max_frequency = max((item["frequency"] for item in topic_aggregates.values()), default=1)
-    max_marks = max((item["total_marks"] for item in topic_aggregates.values()), default=1)
+    # Only official syllabus topics are displayed at the official hierarchy level when available.
+    # Fallback to provisional aggregates only if no official syllabus topics exist.
+    all_aggs = list(topic_aggregates.values()) if official_topics else list(provisional_aggregates.values())
+    max_marks = max((item["total_marks"] for item in all_aggs), default=1)
 
     topic_insights: List[Dict[str, Any]] = []
-    for topic_name, data in topic_aggregates.items():
+    for data in all_aggs:
         years = sorted(data["years"], reverse=True)
         appeared_recently = bool(years and years[0] >= (current_year - 2))
-        score, category, breakdown = calculate_topic_priority_score(
-            frequency=data["frequency"],
-            total_marks=data["total_marks"],
-            max_frequency=max_frequency,
-            max_marks=max_marks,
-            appeared_recently=appeared_recently,
-            repeat_count=data["repeat_count"],
-            total_papers=total_papers,
-        )
-        generic_topic = is_generic_topic(topic_name)
+        papers_appeared = len(data["paper_ids"])
+
+        if total_papers < 2 or (papers_appeared == 0 and not data["provisional"]):
+            if papers_appeared == 0:
+                score = 0.0
+                category = "INSUFFICIENT_DATA"
+                breakdown = {
+                    "frequency_score": 0.0,
+                    "marks_score": 0.0,
+                    "recency_score": 0.0,
+                    "repeat_bonus": 0.0,
+                }
+            else:
+                score, category, breakdown = calculate_topic_priority_score(
+                    frequency=papers_appeared,
+                    total_marks=data["total_marks"],
+                    max_frequency=max(total_papers, 1),
+                    max_marks=max_marks,
+                    appeared_recently=appeared_recently,
+                    repeat_count=data["repeat_count"],
+                    total_papers=total_papers,
+                )
+        else:
+            score, category, breakdown = calculate_topic_priority_score(
+                frequency=papers_appeared,
+                total_marks=data["total_marks"],
+                max_frequency=max(total_papers, 1),
+                max_marks=max_marks,
+                appeared_recently=appeared_recently,
+                repeat_count=data["repeat_count"],
+                total_papers=total_papers,
+            )
+
+        generic_topic = is_generic_topic(data["topic_title"])
         if generic_topic:
             score = 0.0
             category = "INSUFFICIENT_DATA"
-        papers_appeared = len(data["paper_ids"])
-        why_important = (
-            f"Appeared in {papers_appeared} of {total_papers} analysed paper(s), "
-            f"{data['frequency']} question(s)"
-        )
-        if generic_topic:
+
+        if papers_appeared > 0:
+            pct = round((papers_appeared / max(total_papers, 1)) * 100)
             why_important = (
-                f"{data['frequency']} question(s) had no strong subject keyword match. "
-                "They are grouped in this unclassified provisional bucket and are not used as a priority signal."
+                f"Appeared in {papers_appeared} of {total_papers} analysed paper(s) ({pct}%), "
+                f"{data['frequency']} question(s)"
             )
-        if data["questions_with_marks"]:
-            why_important += f", {data['total_marks']} known marks across {data['questions_with_marks']} question(s)"
-        if data["repeat_count"]:
-            why_important += f", {data['repeat_count']} repeat link(s)"
-        if years:
-            why_important += f". Most recent appearance: {years[0]}."
-        why_important += " This is a historical priority signal, not a prediction."
+            if generic_topic:
+                why_important = (
+                    f"{data['frequency']} question(s) had no strong subject keyword match. "
+                    "They are grouped in this unclassified provisional bucket and are not used as a priority signal."
+                )
+            if data["questions_with_marks"]:
+                why_important += f", {data['total_marks']} total marks"
+            if data["repeat_count"]:
+                why_important += f", {data['repeat_count']} repeat link(s)"
+            if years:
+                why_important += f". Most recent: {years[0]}."
+            why_important += " This is a historical priority signal, not a prediction."
+        else:
+            unit_str = f"Unit {data['unit_number']}" if data["unit_number"] is not None else "the"
+            why_important = (
+                f"Not yet appeared in the {total_papers} analysed paper(s). "
+                f"Included as part of the official {unit_str} syllabus."
+            )
 
         topic_insights.append(
             {
-                "topic_key": slugify_topic_key(topic_name),
-                "topic_title": topic_name,
+                "topic_id": data["topic_id"],
+                "topic_key": data["topic_key"],
+                "topic_title": data["topic_title"],
+                "unit_id": data["unit_id"],
                 "unit_number": data["unit_number"],
+                "unit_title": data["unit_title"],
                 "frequency": data["frequency"],
+                "question_count": data["frequency"],
+                "distinct_papers_count": papers_appeared,
                 "papers_appeared": papers_appeared,
                 "questions_with_marks": data["questions_with_marks"],
                 "total_marks": data["total_marks"],
+                "avg_marks": round(data["total_marks"] / max(data["questions_with_marks"], 1), 1)
+                if data["questions_with_marks"]
+                else 0.0,
                 "last_appeared_year": years[0] if years else None,
                 "years_appeared": years,
                 "cie_frequency": data["cie_count"],
@@ -461,7 +677,10 @@ def compute_subject_analysis(db: Session, subject_id: UUID) -> SubjectAnalysisSu
             }
         )
 
-    topic_insights.sort(key=lambda item: (item["priority_score"], item["frequency"]), reverse=True)
+    topic_insights.sort(
+        key=lambda item: (item["priority_score"], item["frequency"], -(item["unit_number"] or 99)),
+        reverse=True,
+    )
 
     # Unit stats are only produced when an official syllabus exists.
     unit_stats: List[Dict[str, Any]] = []
@@ -557,13 +776,18 @@ def compute_subject_analysis(db: Session, subject_id: UUID) -> SubjectAnalysisSu
 
     study_first = [
         {
+            "topic_id": item.get("topic_id"),
             "topic_title": item["topic_title"],
             "unit_number": item["unit_number"],
+            "unit_title": item.get("unit_title"),
             "priority_score": item["priority_score"],
             "priority_label": item["priority_label"],
+            "distinct_papers_count": item.get("distinct_papers_count", 0),
+            "total_marks": item.get("total_marks", 0),
         }
-        for item in topic_insights[:5]
-    ]
+        for item in topic_insights
+        if item["priority_score"] > 0
+    ][:5]
     frequent_repeats = [
         {
             "text": cluster["source_text"],
@@ -575,9 +799,13 @@ def compute_subject_analysis(db: Session, subject_id: UUID) -> SubjectAnalysisSu
     ]
     revision_order = [
         {
+            "topic_id": item.get("topic_id"),
             "topic_title": item["topic_title"],
             "unit_number": item["unit_number"],
+            "unit_title": item.get("unit_title"),
             "rank": index + 1,
+            "priority_score": item["priority_score"],
+            "priority_label": item["priority_label"],
         }
         for index, item in enumerate(topic_insights)
     ]

@@ -25,30 +25,30 @@ logger = logging.getLogger(__name__)
 
 
 def get_subject_syllabus_structure(db: Session, subject_id: UUID) -> List[Dict[str, Any]]:
-    """Retrieve structured active syllabus units, topics, and subtopics for a subject."""
-    active_version = db.scalar(
+    """Retrieve structured syllabus units, topics, and subtopics for a subject."""
+    version = db.scalar(
         select(SyllabusVersion)
-        .where(SyllabusVersion.subject_id == subject_id, SyllabusVersion.active.is_(True))
-        .order_by(SyllabusVersion.created_at.desc())
+        .where(SyllabusVersion.subject_id == subject_id)
+        .order_by(SyllabusVersion.active.desc(), SyllabusVersion.created_at.desc())
     )
 
-    if not active_version:
-        units = (
+    units: List[Unit] = []
+    if version:
+        units = list(
             db.scalars(
                 select(Unit)
-                .where(Unit.subject_id == subject_id, Unit.active.is_(True))
+                .where(Unit.syllabus_version_id == version.id)
                 .order_by(Unit.order_index.asc())
-            )
-            .all()
+            ).all()
         )
-    else:
-        units = (
+
+    if not units:
+        units = list(
             db.scalars(
                 select(Unit)
-                .where(Unit.syllabus_version_id == active_version.id, Unit.active.is_(True))
+                .where(Unit.subject_id == subject_id)
                 .order_by(Unit.order_index.asc())
-            )
-            .all()
+            ).all()
         )
 
     structure: List[Dict[str, Any]] = []
@@ -159,35 +159,39 @@ def run_pyq_analysis_job(job_id: UUID, db_session: Optional[Session] = None) -> 
         extracted_sequences = set()
 
         saved_questions: List[Question] = []
-        for extracted in extraction_result.questions:
-            extracted_sequences.add(extracted.sequence)
-            question_row = question_by_sequence.get(extracted.sequence)
-            if question_row:
-                question_row.question_number = extracted.question_number
-                question_row.extracted_text = extracted.extracted_text
-                question_row.marks = extracted.marks
-                question_row.original_page_number = extracted.original_page_number
-            else:
-                question_row = Question(
-                    document_id=document.id,
-                    question_number=extracted.question_number,
-                    sequence=extracted.sequence,
-                    extracted_text=extracted.extracted_text,
-                    marks=extracted.marks,
-                    original_page_number=extracted.original_page_number,
-                    verification_status=VerificationStatus.DRAFT,
-                )
-                db.add(question_row)
-            saved_questions.append(question_row)
+        if not extraction_result.questions and existing_questions:
+            logger.info("Preserving %d existing extracted questions for re-analysis", len(existing_questions))
+            saved_questions = list(existing_questions)
+        else:
+            for extracted in extraction_result.questions:
+                extracted_sequences.add(extracted.sequence)
+                question_row = question_by_sequence.get(extracted.sequence)
+                if question_row:
+                    question_row.question_number = extracted.question_number
+                    question_row.extracted_text = extracted.extracted_text
+                    question_row.marks = extracted.marks
+                    question_row.original_page_number = extracted.original_page_number
+                else:
+                    question_row = Question(
+                        document_id=document.id,
+                        question_number=extracted.question_number,
+                        sequence=extracted.sequence,
+                        extracted_text=extracted.extracted_text,
+                        marks=extracted.marks,
+                        original_page_number=extracted.original_page_number,
+                        verification_status=VerificationStatus.DRAFT,
+                    )
+                    db.add(question_row)
+                saved_questions.append(question_row)
 
-        # Remove stale rows from an earlier extraction, but never delete a row a
-        # student has bookmarked.
-        for sequence, question_row in question_by_sequence.items():
-            if sequence in extracted_sequences:
-                continue
-            if _question_is_bookmarked(db, question_row.id):
-                continue
-            db.delete(question_row)
+            # Remove stale rows from an earlier extraction, but never delete a row a
+            # student has bookmarked.
+            for sequence, question_row in question_by_sequence.items():
+                if sequence in extracted_sequences:
+                    continue
+                if _question_is_bookmarked(db, question_row.id):
+                    continue
+                db.delete(question_row)
 
         db.flush()
         job.total_questions = len(saved_questions)
@@ -227,17 +231,38 @@ def run_pyq_analysis_job(job_id: UUID, db_session: Optional[Session] = None) -> 
                 subject_name = subject.name
 
         topic_lookup_by_title: Dict[str, Topic] = {}
+        topic_lookup_by_id: Dict[UUID, Topic] = {}
         for unit in syllabus_structure:
             for topic_data in unit.get("topics", []):
                 topic_obj = db.get(Topic, topic_data["id"])
                 if topic_obj:
                     topic_lookup_by_title[topic_obj.title.lower()] = topic_obj
+                    topic_lookup_by_id[topic_obj.id] = topic_obj
 
         mapped_count = 0
         flagged_count = 0
         confidence_sum = 0.0
 
         for question in saved_questions:
+            # Check if this question was already verified by admin
+            existing_verified_map = db.scalar(
+                select(QuestionTopicMap).where(
+                    QuestionTopicMap.question_id == question.id,
+                    QuestionTopicMap.verification_status == VerificationStatus.VERIFIED,
+                )
+            )
+            if (
+                question.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.REJECTED)
+                or existing_verified_map is not None
+            ):
+                logger.info("Preserving admin-decided (%s) mapping for question %s", question.verification_status.value, question.id)
+                if question.verification_status == VerificationStatus.VERIFIED or existing_verified_map is not None:
+                    mapped_count += 1
+                    confidence_sum += 1.0
+                else:
+                    flagged_count += 1
+                continue
+
             classification_result = ai_provider.classify_question(
                 question_text=question.extracted_text,
                 marks=question.marks,
@@ -274,10 +299,16 @@ def run_pyq_analysis_job(job_id: UUID, db_session: Optional[Session] = None) -> 
             classification.model_provider = classification_result.model_provider
 
             target_topic = None
-            if classification_result.suggested_topic_title:
+            if classification_result.topic_id:
+                try:
+                    target_topic = topic_lookup_by_id.get(UUID(str(classification_result.topic_id)))
+                except Exception:
+                    pass
+            if not target_topic and classification_result.suggested_topic_title:
                 target_topic = topic_lookup_by_title.get(
                     classification_result.suggested_topic_title.lower()
                 )
+
             if target_topic:
                 question_topic_map = db.get(QuestionTopicMap, (question.id, target_topic.id))
                 map_status = (
@@ -297,6 +328,32 @@ def run_pyq_analysis_job(job_id: UUID, db_session: Optional[Session] = None) -> 
                     question_topic_map.confidence = classification_result.confidence
                     question_topic_map.verification_status = map_status
                 mapped_count += 1
+
+                # Optional secondary topic mapping if provided and distinct
+                if classification_result.secondary_topic_id:
+                    try:
+                        sec_id = UUID(str(classification_result.secondary_topic_id))
+                        if sec_id != target_topic.id and sec_id in topic_lookup_by_id:
+                            sec_conf = round(classification_result.confidence * 0.85, 2)
+                            sec_map = db.get(QuestionTopicMap, (question.id, sec_id))
+                            sec_status = (
+                                VerificationStatus.VERIFIED
+                                if sec_conf >= 0.80
+                                else VerificationStatus.PENDING
+                            )
+                            if not sec_map:
+                                sec_map = QuestionTopicMap(
+                                    question_id=question.id,
+                                    topic_id=sec_id,
+                                    confidence=sec_conf,
+                                    verification_status=sec_status,
+                                )
+                                db.add(sec_map)
+                            else:
+                                sec_map.confidence = sec_conf
+                                sec_map.verification_status = sec_status
+                    except Exception as err:
+                        logger.debug("Secondary topic mapping skipped: %s", err)
 
             if classification_result.confidence >= 0.80:
                 question.verification_status = VerificationStatus.VERIFIED

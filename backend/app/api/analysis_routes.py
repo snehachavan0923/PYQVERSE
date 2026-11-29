@@ -23,14 +23,14 @@ from app.models.analysis import (
     SubjectAnalysisSummary,
 )
 from app.models.document import QuestionPaper, UploadedDocument
-from app.models.progress import PyqQuestionBookmark, StudentTopicLearning
+from app.models.progress import Bookmark, PyqQuestionBookmark, StudentTopicLearning
 from app.models.question import Question, QuestionTopicMap
 from app.models.syllabus import Topic, Unit, VerificationStatus
 from app.models.user import User
 from app.services.ai_provider import get_ai_provider_status
-from app.services.pyq_analyzer import run_pyq_analysis_job
+from app.services.pyq_analyzer import get_subject_syllabus_structure, run_pyq_analysis_job
 from app.services.pyq_statistics import compute_subject_analysis
-from app.services.student_access import require_subject_access
+from app.services.student_access import get_student_profile, require_subject_access
 
 router = APIRouter(tags=["analysis"])
 logger = logging.getLogger(__name__)
@@ -559,6 +559,12 @@ def correct_question_analysis(
             classification.explanation = (
                 f"Rejected by admin {admin.full_name or admin.email}"
             )
+            classification.confidence = 0.0
+        # Mark all existing topic maps for this question as REJECTED so they are excluded from calculations
+        for qtm in db.scalars(
+            select(QuestionTopicMap).where(QuestionTopicMap.question_id == question.id)
+        ).all():
+            qtm.verification_status = VerificationStatus.REJECTED
 
     db.commit()
     db.refresh(question)
@@ -671,6 +677,15 @@ def get_student_subject_analysis(
             ).all()
         ]
 
+    bookmarked_topic_ids: List[str] = [
+        str(row)
+        for row in db.scalars(
+            select(Bookmark.topic_id).where(
+                Bookmark.student_profile_id == profile.id,
+            )
+        ).all()
+    ]
+
     progress_rows = db.scalars(
         select(StudentTopicLearning).where(
             StudentTopicLearning.student_profile_id == profile.id,
@@ -713,6 +728,122 @@ def get_student_subject_analysis(
         "papers": papers,
         "ai_provider": recommendations.get("ai_provider") or get_ai_provider_status(),
         "bookmarked_question_ids": bookmarked_ids,
+        "bookmarked_topic_ids": bookmarked_topic_ids,
         "topic_progress": topic_progress,
         "calculated_at": summary.calculated_at.isoformat() if summary.calculated_at else None,
     }
+
+
+@router.get("/api/v1/admin/analysis/subjects/{subject_id}/topics")
+def get_subject_official_topics(
+    subject_id: uuid.UUID,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """List all official syllabus topics for a subject to facilitate question mapping review."""
+    structure = get_subject_syllabus_structure(db, subject_id)
+    items = []
+    for unit in structure:
+        for topic in unit.get("topics", []):
+            items.append(
+                {
+                    "topic_id": str(topic["id"]),
+                    "topic_title": topic["title"],
+                    "unit_id": str(unit["id"]),
+                    "unit_number": unit["order_index"],
+                    "unit_title": unit["title"],
+                }
+            )
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/api/v1/student/bookmarks/topics/{topic_id}", status_code=201)
+def bookmark_topic(
+    topic_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Bookmark an official syllabus topic for the current student."""
+    profile = get_student_profile(db, user)
+    topic = db.get(Topic, topic_id)
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    existing = db.scalar(
+        select(Bookmark).where(
+            Bookmark.student_profile_id == profile.id,
+            Bookmark.topic_id == topic.id,
+        )
+    )
+    if not existing:
+        bookmark = Bookmark(
+            student_profile_id=profile.id,
+            topic_id=topic.id,
+        )
+        db.add(bookmark)
+        db.commit()
+
+    return {"message": "Topic bookmarked", "topic_id": str(topic.id), "bookmarked": True}
+
+
+@router.delete("/api/v1/student/bookmarks/topics/{topic_id}")
+def remove_topic_bookmark(
+    topic_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a topic bookmark for the student."""
+    profile = get_student_profile(db, user)
+    topic = db.get(Topic, topic_id)
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    existing = db.scalar(
+        select(Bookmark).where(
+            Bookmark.student_profile_id == profile.id,
+            Bookmark.topic_id == topic.id,
+        )
+    )
+    if existing:
+        db.delete(existing)
+        db.commit()
+
+    return {"message": "Topic bookmark removed", "topic_id": str(topic.id), "bookmarked": False}
+
+
+@router.get("/api/v1/student/bookmarks/topics")
+def list_bookmarked_topics(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all bookmarked topics for the student."""
+    profile = get_student_profile(db, user)
+
+    statement = (
+        select(Topic, Unit, Subject, Bookmark)
+        .join(Bookmark, Bookmark.topic_id == Topic.id)
+        .join(Unit, Topic.unit_id == Unit.id)
+        .join(Subject, Unit.subject_id == Subject.id)
+        .where(Bookmark.student_profile_id == profile.id)
+        .order_by(Bookmark.created_at.desc())
+    )
+    results = db.execute(statement).all()
+
+    items = []
+    for topic, unit, subject, bookmark in results:
+        items.append(
+            {
+                "bookmark_id": str(bookmark.id),
+                "topic_id": str(topic.id),
+                "topic_title": topic.title,
+                "unit_id": str(unit.id),
+                "unit_number": unit.order_index,
+                "unit_title": unit.title,
+                "subject_id": str(subject.id),
+                "subject_code": subject.code,
+                "subject_name": subject.name,
+                "bookmarked_at": bookmark.created_at.isoformat() if bookmark.created_at else None,
+            }
+        )
+
+    return {"items": items, "total": len(items)}

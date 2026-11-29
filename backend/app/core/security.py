@@ -1,5 +1,6 @@
 import logging
 import re
+import socket
 from collections import defaultdict
 from time import monotonic
 
@@ -8,6 +9,16 @@ from email_validator import EmailNotValidError, validate_email
 from supabase import Client, ClientOptions, create_client
 
 from app.core.config import settings
+
+# Force IPv4 resolution to prevent Supabase connection hangs on IPv6-unroutable networks
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+
+
+socket.getaddrinfo = _ipv4_getaddrinfo
 
 
 _rate_windows: dict[str, list[float]] = defaultdict(list)
