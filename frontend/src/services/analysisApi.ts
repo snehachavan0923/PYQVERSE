@@ -76,17 +76,61 @@ export interface PaperAnalysisStatus {
   uploaded_at?: string | null
 }
 
+export interface SubtopicInsightItem {
+  subtopic_id: string
+  topic_id: string
+  topic_key: string
+  title: string
+  order_index: number
+  unit_number: number | null
+  unit_title?: string | null
+  frequency: number
+  question_count?: number
+  top_level_question_count?: number
+  subquestion_count?: number
+  distinct_papers_count?: number
+  papers_appeared?: number
+  cie_frequency: number
+  see_frequency: number
+  cie_papers_appeared?: number
+  see_papers_appeared?: number
+  questions_with_marks?: number
+  total_marks: number
+  avg_marks?: number
+  last_appeared_year: number | null
+  years_appeared: number[]
+  repeat_count?: number
+  priority_score: number
+  priority_category: 'VERY_HIGH' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INSUFFICIENT_DATA'
+  priority_label?: string
+  why_important?: string
+  score_breakdown: {
+    frequency_score: number
+    marks_score: number
+    recency_score: number
+    repeat_bonus: number
+  }
+}
+
 export interface TopicInsightItem {
   topic_id?: string | null
   topic_key?: string
   topic_title: string
+  topic_kind?: 'SYLLABUS' | 'SELF_LEARNING' | 'PRACTICAL' | string
+  order_index?: number
+  is_unit_wrapper?: boolean
   unit_id?: string | null
   unit_number: number | null
   unit_title?: string | null
   frequency: number
   question_count?: number
+  top_level_question_count?: number
+  subquestion_count?: number
+  unattributed_subtopic_questions?: number
   distinct_papers_count?: number
   papers_appeared?: number
+  cie_papers_appeared?: number
+  see_papers_appeared?: number
   questions_with_marks?: number
   total_marks: number
   avg_marks?: number
@@ -100,6 +144,7 @@ export interface TopicInsightItem {
   priority_label?: string
   why_important?: string
   provisional?: boolean
+  subtopics?: SubtopicInsightItem[]
   score_breakdown: {
     frequency_score: number
     marks_score: number
@@ -130,19 +175,48 @@ export interface StudentSubjectAnalysisResult {
   subject_code: string
   subject_name: string
   total_papers: number
+  total_cie_papers?: number
+  total_see_papers?: number
   total_questions: number
+  top_level_question_count?: number | null
+  subquestion_count?: number | null
   coverage_score: number | null
-  syllabus_status?: 'AVAILABLE' | 'PENDING'
+  syllabus_status?: 'AVAILABLE' | 'PENDING' | 'EXCLUDED'
   data_availability?: 'AVAILABLE' | 'PARTIAL' | 'NO_QUESTIONS'
   topics_discovered?: number
+  total_official_topics?: number
+  appeared_topic_count?: number
+  verified_covered_topics?: number
+  total_subtopics?: number
+  appeared_subtopic_count?: number
+  exam_scheme?: {
+    rubric_found?: boolean
+    source_filename?: string
+    part_a_marks?: number | null
+    total_marks?: number | null
+    unit_marks?: Record<string, number>
+  }
   repeated_question_count?: number
   unit_stats: Array<{
     unit_id: string | null
     unit_number: number
     title: string
+    duration_hours?: number | null
     question_count: number
+    top_level_question_count?: number
+    subquestion_count?: number
+    cie_question_count?: number
+    see_question_count?: number
+    cie_papers_appeared?: number
+    see_papers_appeared?: number
+    questions_with_marks?: number
     total_marks: number
+    marks_available?: boolean
     marks_percentage: number
+    official_see_marks?: number | null
+    official_topic_count?: number
+    appeared_topic_count?: number
+    official_subtopic_count?: number
   }>
   topic_insights: TopicInsightItem[]
   repeated_clusters: Array<{
@@ -193,7 +267,17 @@ export interface StudentSubjectAnalysisResult {
       unit_number: number
       unit_title: string
       topic_title: string
+      appeared_in_papers?: boolean
     }>
+    total_official_topics?: number
+    appeared_topic_count?: number
+    verified_covered_topics?: number
+    total_cie_papers?: number
+    total_see_papers?: number
+    top_level_question_count?: number
+    subquestion_count?: number
+    total_subtopics?: number
+    appeared_subtopic_count?: number
     insufficient_data?: boolean
     syllabus_status?: 'AVAILABLE' | 'PENDING' | 'EXCLUDED'
     ai_provider?: {
