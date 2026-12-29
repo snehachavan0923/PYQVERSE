@@ -26,11 +26,12 @@ from app.models.document import QuestionPaper, UploadedDocument
 from app.models.progress import Bookmark, PyqQuestionBookmark, StudentTopicLearning
 from app.models.question import Question, QuestionTopicMap
 from app.models.syllabus import Topic, Unit, VerificationStatus
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.services.ai_provider import get_ai_provider_status
+from app.services.auth import require_role
 from app.services.pyq_analyzer import get_subject_syllabus_structure, run_pyq_analysis_job
 from app.services.pyq_statistics import compute_subject_analysis
-from app.services.student_access import get_student_profile, require_subject_access
+from app.services.student_access import enrolled_subject_ids, get_student_profile, require_subject_access
 
 router = APIRouter(tags=["analysis"])
 logger = logging.getLogger(__name__)
@@ -652,9 +653,18 @@ def get_student_subject_analysis(
         summary = compute_subject_analysis(db, subject_id)
 
     papers = _subject_paper_status(db, subject_id)
-    topic_insights = summary.topic_insights or []
+    raw_topic_insights = summary.topic_insights or []
+    # Strip raw question text payloads from the topic-focused student insights response
+    topic_insights = [
+        {k: v for k, v in item.items() if k != "sample_questions"}
+        for item in raw_topic_insights
+    ]
     repeated_clusters = summary.repeated_question_clusters or []
-    recommendations = summary.recommendations or {}
+    raw_recommendations = summary.recommendations or {}
+    recommendations = {
+        **raw_recommendations,
+        "frequent_repeats": [],
+    }
 
     bookmarked_ids: List[str] = []
     question_ids = [
@@ -710,20 +720,62 @@ def get_student_subject_analysis(
     elif any(paper["job_status"] in {"FAILED", "NOT_QUEUED"} for paper in papers):
         data_availability = "PARTIAL"
 
+    total_official_topics = recommendations.get("total_official_topics")
+    if total_official_topics is None:
+        total_official_topics = sum(1 for item in topic_insights if not item.get("provisional"))
+    appeared_topic_count = recommendations.get("appeared_topic_count")
+    if appeared_topic_count is None:
+        appeared_topic_count = sum(
+            1 for item in topic_insights if item.get("frequency", 0) > 0 and not item.get("provisional")
+        )
+    verified_covered_topics = recommendations.get("verified_covered_topics")
+    if verified_covered_topics is None:
+        verified_covered_topics = appeared_topic_count if summary.coverage_score else 0
+
+    total_cie_papers = recommendations.get("total_cie_papers")
+    if total_cie_papers is None:
+        total_cie_papers = sum(1 for paper in papers if paper.get("exam_type") == "CIE")
+    total_see_papers = recommendations.get("total_see_papers")
+    if total_see_papers is None:
+        total_see_papers = sum(1 for paper in papers if paper.get("exam_type") == "SEE")
+    top_level_question_count = recommendations.get("top_level_question_count")
+    subquestion_count = recommendations.get("subquestion_count")
+    total_subtopics = recommendations.get("total_subtopics")
+    if total_subtopics is None:
+        total_subtopics = sum(len(item.get("subtopics") or []) for item in topic_insights)
+    appeared_subtopic_count = recommendations.get("appeared_subtopic_count")
+    if appeared_subtopic_count is None:
+        appeared_subtopic_count = sum(
+            1
+            for item in topic_insights
+            for sub in (item.get("subtopics") or [])
+            if sub.get("frequency", 0) > 0
+        )
+
     return {
         "subject_id": str(subject.id),
         "subject_code": subject.code,
         "subject_name": subject.name,
         "total_papers": summary.total_papers,
+        "total_cie_papers": total_cie_papers,
+        "total_see_papers": total_see_papers,
         "total_questions": summary.total_questions,
+        "top_level_question_count": top_level_question_count,
+        "subquestion_count": subquestion_count,
         "coverage_score": None if syllabus_status == "PENDING" else summary.coverage_score,
         "syllabus_status": syllabus_status,
         "data_availability": data_availability,
         "topics_discovered": len(topic_insights),
+        "total_official_topics": total_official_topics,
+        "appeared_topic_count": appeared_topic_count,
+        "verified_covered_topics": verified_covered_topics,
+        "total_subtopics": total_subtopics,
+        "appeared_subtopic_count": appeared_subtopic_count,
+        "exam_scheme": recommendations.get("exam_scheme") or {},
         "repeated_question_count": len(repeated_clusters),
         "unit_stats": summary.unit_stats or [],
         "topic_insights": topic_insights,
-        "repeated_clusters": repeated_clusters,
+        "repeated_clusters": [],
         "recommendations": recommendations,
         "papers": papers,
         "ai_provider": recommendations.get("ai_provider") or get_ai_provider_status(),
@@ -764,10 +816,14 @@ def bookmark_topic(
     db: Session = Depends(get_db),
 ):
     """Bookmark an official syllabus topic for the current student."""
-    profile = get_student_profile(db, user)
+    require_role(user, UserRole.STUDENT)
     topic = db.get(Topic, topic_id)
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
+    unit = db.get(Unit, topic.unit_id)
+    if not unit:
+        raise HTTPException(status_code=404, detail="Syllabus unit not found")
+    profile, _subject = require_subject_access(db, user, unit.subject_id)
 
     existing = db.scalar(
         select(Bookmark).where(
@@ -793,10 +849,14 @@ def remove_topic_bookmark(
     db: Session = Depends(get_db),
 ):
     """Remove a topic bookmark for the student."""
-    profile = get_student_profile(db, user)
+    require_role(user, UserRole.STUDENT)
     topic = db.get(Topic, topic_id)
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
+    unit = db.get(Unit, topic.unit_id)
+    if not unit:
+        raise HTTPException(status_code=404, detail="Syllabus unit not found")
+    profile, _subject = require_subject_access(db, user, unit.subject_id)
 
     existing = db.scalar(
         select(Bookmark).where(
@@ -816,15 +876,22 @@ def list_bookmarked_topics(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List all bookmarked topics for the student."""
+    """List all bookmarked topics for the student within enrolled subjects."""
+    require_role(user, UserRole.STUDENT)
     profile = get_student_profile(db, user)
+    allowed_subjects = enrolled_subject_ids(db, profile)
+    if not allowed_subjects:
+        return {"items": [], "total": 0}
 
     statement = (
         select(Topic, Unit, Subject, Bookmark)
         .join(Bookmark, Bookmark.topic_id == Topic.id)
         .join(Unit, Topic.unit_id == Unit.id)
         .join(Subject, Unit.subject_id == Subject.id)
-        .where(Bookmark.student_profile_id == profile.id)
+        .where(
+            Bookmark.student_profile_id == profile.id,
+            Unit.subject_id.in_(allowed_subjects),
+        )
         .order_by(Bookmark.created_at.desc())
     )
     results = db.execute(statement).all()
