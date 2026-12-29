@@ -2091,7 +2091,7 @@ input[type='file']::file-selector-button:hover {
 
 .content-list {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .content-summary {
@@ -2134,6 +2134,7 @@ input[type='file']::file-selector-button:hover {
 }
 
 .content-item-main {
+  flex: 1 1 auto;
   display: grid;
   gap: 5px;
   min-width: 0;
@@ -3173,8 +3174,8 @@ input[type='file']::file-selector-button:hover {
 }
 
 .resource-card-thumb {
-  width: 96px;
-  height: 58px;
+  width: 118px;
+  aspect-ratio: 16 / 9;
   border-radius: 8px;
   overflow: hidden;
   position: relative;
@@ -3187,6 +3188,60 @@ input[type='file']::file-selector-button:hover {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
+}
+
+.content-item.resource-card {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 16px;
+  padding: 13px 16px;
+}
+
+.resource-card-main {
+  gap: 4px;
+}
+
+.resource-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.resource-card-desc {
+  line-height: 1.45;
+}
+
+.resource-card-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.resource-card-url-label {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.resource-card-url-link {
+  color: var(--primary);
+  text-decoration: underline;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.resource-card-actions {
+  align-self: center;
+  margin-left: auto;
+}
+
+.resource-card-actions .row-actions {
+  flex-wrap: nowrap;
 }
 
 .resource-link-btn {
@@ -3194,4 +3249,26 @@ input[type='file']::file-selector-button:hover {
   align-items: center;
   gap: 6px;
   text-decoration: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .content-item.resource-card {
+    align-items: stretch;
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .resource-card-thumb {
+    width: 156px;
+  }
+
+  .resource-card-actions {
+    margin-left: 0;
+    align-self: stretch;
+  }
+
+  .resource-card-actions .row-actions {
+    flex-wrap: wrap;
+  }
 }

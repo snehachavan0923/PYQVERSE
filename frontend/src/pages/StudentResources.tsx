@@ -168,33 +168,35 @@ export default function StudentResources() {
             const yt = resource.external_url ? parseYouTubeUrl(resource.external_url) : null
 
             return (
-              <article className="content-item" key={resource.id}>
+              <article className="content-item resource-card" key={resource.id}>
                 {yt?.thumbnailUrl && (
                   <div className="resource-card-thumb">
                     <img src={yt.thumbnailUrl} alt="Video thumbnail" />
                     <div className="resource-play-overlay">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                         <polygon points="5 3 19 12 5 21 5 3" />
                       </svg>
                     </div>
                   </div>
                 )}
-                <div className="content-item-main">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div className="content-item-main resource-card-main">
+                  <div className="resource-card-header">
                     <strong>{resource.title}</strong>
                     <span className={`tag tag-source-${source.toLowerCase()}`}>
                       {source === 'FILE' ? '📄 File' : source === 'LINK' ? '🔗 Link' : '📄+🔗 File & Link'}
                     </span>
                   </div>
-                  <p>{resource.description || `${resource.subject_code} — ${resource.subject_name}`}</p>
+                  <p className="resource-card-desc">
+                    {resource.description || `${resource.subject_code} — ${resource.subject_name}`}
+                  </p>
                   {resource.external_url && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', marginTop: '2px' }}>
-                      <span style={{ color: 'var(--muted)' }}>URL:</span>
+                    <div className="resource-card-url">
+                      <span className="resource-card-url-label">URL:</span>
                       <a
+                        className="resource-card-url-link"
                         href={resource.external_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        style={{ color: 'var(--primary)', textDecoration: 'underline', overflowWrap: 'anywhere' }}
                       >
                         {resource.link_title || resource.external_url}
                       </a>
@@ -209,7 +211,7 @@ export default function StudentResources() {
                     <span className="tag tag-published">Published</span>
                   </div>
                 </div>
-                <div className="content-item-side">
+                <div className="content-item-side resource-card-actions">
                   <div className="row-actions">
                     {resource.external_url && (
                       <a
